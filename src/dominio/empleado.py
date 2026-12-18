@@ -1,32 +1,216 @@
+# src/dominio/empleado.py
+from datetime import date
+import re
+from dominio.registro_tiempo import RegistroTiempo
+
+
 class Empleado:
     MIN_NOMBRE = 2
     MAX_NOMBRE = 80
     MIN_CORREO = 5
     MAX_CORREO = 150
-  
-    def __init__(self, nombre, correo, id=None):
+    ROLES_VALIDOS = ("admin", "empleado")
+    PATRON_CORREO = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+    def __init__(
+        self,
+        nombre,
+        correo,
+        direccion=None,
+        telefono=None,
+        fecha_contrato=None,
+        salario=0.0,
+        competencia=None,
+        departamento=None,
+        rol="empleado",
+        id=None,
+    ):
         self.id = id
         self.nombre = nombre
         self.correo = correo
+        self.direccion = direccion.strip() if isinstance(direccion, str) else direccion
+        self.telefono = telefono.strip() if isinstance(telefono, str) else telefono
+        self.fecha_contrato = fecha_contrato
+        self.salario = salario
+        self.competencia = competencia.strip() if isinstance(competencia, str) else competencia
+        self.departamento = departamento
+        self.rol = rol
+        self._proyectos = []
+        self._registros_tiempo = []
+        self._contador_registros = 1
 
-    # Método dentro de Empleado
+    # --- Validaciones y propiedades (Encapsulamiento) ---
+
     @staticmethod
     def validar_nombre(nombre):
         if not isinstance(nombre, str):
             raise ValueError("El nombre debe ser texto.")
         nombre = nombre.strip()
-        if not (Empleado.MIN_NOMBRE <= len(nombre)
-                <= Empleado.MAX_NOMBRE):
+        if not (Empleado.MIN_NOMBRE <= len(nombre) <= Empleado.MAX_NOMBRE):
             raise ValueError(
-                "El nombre debe tener entre 2 y 80 caracteres."
+                f"El nombre debe tener entre {Empleado.MIN_NOMBRE} y {Empleado.MAX_NOMBRE} caracteres."
             )
         return nombre
 
-    # Dentro de Empleado
+    @staticmethod
+    def validar_correo(correo):
+        if not isinstance(correo, str):
+            raise ValueError("El correo debe ser texto.")
+        correo = correo.strip().lower()
+        if not (Empleado.MIN_CORREO <= len(correo) <= Empleado.MAX_CORREO):
+            raise ValueError(
+                f"El correo debe tener entre {Empleado.MIN_CORREO} y {Empleado.MAX_CORREO} caracteres."
+            )
+        if not Empleado.PATRON_CORREO.match(correo):
+            raise ValueError("El formato del correo electrónico no es válido.")
+        return correo
+
     @property
     def nombre(self):
         return self._nombre
-    
+
     @nombre.setter
     def nombre(self, valor):
         self._nombre = self.validar_nombre(valor)
+
+    @property
+    def correo(self):
+        return self._correo
+
+    @correo.setter
+    def correo(self, valor):
+        self._correo = self.validar_correo(valor)
+
+    @property
+    def salario(self):
+        return self._salario
+
+    @salario.setter
+    def salario(self, valor):
+        if valor is None:
+            self._salario = 0.0
+            return
+        if not isinstance(valor, (int, float)) or valor < 0:
+            raise ValueError("El salario debe ser un número mayor o igual a 0.")
+        self._salario = float(valor)
+
+    @property
+    def rol(self):
+        return self._rol
+
+    @rol.setter
+    def rol(self, valor):
+        if not isinstance(valor, str):
+            raise ValueError("El rol debe ser texto.")
+        rol_limpio = valor.strip().lower()
+        if rol_limpio not in self.ROLES_VALIDOS:
+            raise ValueError(f"Rol inválido. Permitidos: {', '.join(self.ROLES_VALIDOS)}.")
+        self._rol = rol_limpio
+
+    # --- Consultas propias ---
+
+    def consultar_perfil(self):
+        return {
+            "id": self.id,
+            "nombre": self.nombre,
+            "correo": self.correo,
+            "direccion": self.direccion,
+            "telefono": self.telefono,
+            "fecha_contrato": self.fecha_contrato,
+            "salario": self.salario,
+            "competencia": self.competencia,
+            "departamento": str(self.departamento) if self.departamento else None,
+            "rol": self.rol,
+        }
+
+    def consultar_departamento(self):
+        return self.departamento
+
+    def asignar_proyecto(self, proyecto):
+        if proyecto not in self._proyectos:
+            self._proyectos.append(proyecto)
+
+    def consultar_proyectos_asignados(self):
+        return list(self._proyectos)
+
+    # --- Gestión de registros de tiempo propios (Reglas Unidad 4) ---
+
+    def registrar_tiempo(self, proyecto, fecha, horas, descripcion=""):
+        if proyecto not in self._proyectos:
+            raise ValueError("El proyecto no está asignado a este empleado.")
+        if hasattr(proyecto, "validar_abierto"):
+            proyecto.validar_abierto()
+
+        registro = RegistroTiempo(
+            id_registro=self._contador_registros,
+            proyecto=proyecto,
+            empleado_id=self.id,
+            empleado_nombre=self.nombre,
+            fecha=fecha,
+            horas=horas,
+            descripcion=descripcion,
+            estado="pendiente",  # Todo nuevo registro inicia en 'pendiente'
+        )
+        self._contador_registros += 1
+        self._registros_tiempo.append(registro)
+        return registro
+
+    def editar_tiempo(self, id_registro, horas=None, fecha=None, descripcion=None):
+        """
+        Permite corregir un registro propio rechazado si el proyecto está activo.
+        Bloquea la edición de registros aprobados o de proyectos cerrados.
+        """
+        for registro in self._registros_tiempo:
+            if registro.id_registro == id_registro:
+                registro.corregir_y_reenviar(
+                    horas=horas,
+                    fecha=fecha,
+                    descripcion=descripcion,
+                )
+                return registro
+        raise ValueError(f"No se encontró el registro de tiempo {id_registro} del empleado.")
+
+    def consultar_tiempos(self, proyecto=None, fecha=None, estado=None):
+        resultados = self._registros_tiempo
+        if proyecto is not None:
+            resultados = [r for r in resultados if r.proyecto == proyecto]
+        if fecha is not None:
+            resultados = [r for r in resultados if r.fecha == fecha]
+        if estado is not None:
+            estado_limpio = estado.strip().lower()
+            resultados = [r for r in resultados if r.estado == estado_limpio]
+        return list(resultados)
+
+    # --- Acciones restringidas por rol (Control de acceso) ---
+
+    def modificar_datos_otro_empleado(self, otro_empleado, **cambios):
+        if self.rol != "admin":
+            raise PermissionError(
+                "Un empleado no tiene permiso para modificar datos de otros empleados."
+            )
+        for campo, valor in cambios.items():
+            if hasattr(otro_empleado, campo):
+                setattr(otro_empleado, campo, valor)
+
+    def eliminar_departamento(self, departamento):
+        if self.rol != "admin":
+            raise PermissionError(
+                "Un empleado no tiene permiso para eliminar departamentos."
+            )
+
+    def cambiar_rol_usuario(self, usuario, nuevo_rol):
+        if self.rol != "admin":
+            raise PermissionError(
+                "Un empleado no tiene permiso para cambiar roles de otros usuarios."
+            )
+        usuario.rol = nuevo_rol
+
+    def __str__(self):
+        depto = self.departamento.nombre if self.departamento else "Sin departamento"
+        return f"[{self.id}] {self.nombre} ({self.rol}) - {depto}"
+
+    def __repr__(self):
+        return (
+            f"Empleado(id={self.id!r}, nombre={self.nombre!r}, "
+            f"correo={self.correo!r}, rol={self.rol!r})"
+        )
