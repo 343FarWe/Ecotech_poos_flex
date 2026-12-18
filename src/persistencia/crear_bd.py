@@ -1,4 +1,6 @@
 # src/persistencia/crear_bd.py
+import os
+import re
 import sys
 from pathlib import Path
 
@@ -6,8 +8,35 @@ SRC_DIR = Path(__file__).resolve().parent.parent
 if str(SRC_DIR) not in sys.path:
     sys.path.append(str(SRC_DIR))
 
-from persistencia.conexion import abrir_conexion, obtener_motor, obtener_placeholder
-from dominio.usuario import Usuario
+from persistencia.conexion import abrir_conexion, obtener_motor
+
+
+def asegurar_base_mysql() -> None:
+    """Crea la base de datos en MySQL/MariaDB si todavía no existe."""
+    if obtener_motor() != "mysql":
+        return
+    import pymysql
+
+    nombre_bd = os.getenv("DB_NAME", "ecotech").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_]+", nombre_bd):
+        raise ValueError("DB_NAME solo puede contener letras, números y guion bajo.")
+
+    con = pymysql.connect(
+        host=os.getenv("DB_HOST", "localhost"),
+        port=int(os.getenv("DB_PORT", "3306")),
+        user=os.getenv("DB_USER", "root"),
+        password=os.getenv("DB_PASSWORD", ""),
+        charset="utf8mb4",
+    )
+    try:
+        with con.cursor() as cur:
+            cur.execute(
+                f"CREATE DATABASE IF NOT EXISTS `{nombre_bd}` "
+                "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+            )
+        con.commit()
+    finally:
+        con.close()
 
 
 def obtener_sentencias_sql(motor: str) -> list[str]:
@@ -18,7 +47,9 @@ def obtener_sentencias_sql(motor: str) -> list[str]:
             CREATE TABLE IF NOT EXISTS departamento (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 nombre TEXT NOT NULL UNIQUE,
-                codigo TEXT NOT NULL UNIQUE
+                codigo TEXT NOT NULL UNIQUE,
+                gerente_id INTEGER,
+                FOREIGN KEY (gerente_id) REFERENCES empleado(id) ON DELETE SET NULL
             );
             """,
             """
@@ -29,7 +60,7 @@ def obtener_sentencias_sql(motor: str) -> list[str]:
                 direccion TEXT,
                 telefono TEXT,
                 fecha_contrato TEXT,
-                salario REAL NOT NULL DEFAULT 0,
+                salario REAL NOT NULL DEFAULT 0 CHECK (salario >= 0),
                 competencia TEXT,
                 departamento_id INTEGER,
                 rol TEXT NOT NULL DEFAULT 'empleado' CHECK (rol IN ('admin', 'empleado')),
@@ -80,7 +111,7 @@ def obtener_sentencias_sql(motor: str) -> list[str]:
                 password_hash TEXT NOT NULL,
                 rol TEXT NOT NULL DEFAULT 'empleado' CHECK (rol IN ('admin', 'empleado')),
                 empleado_id INTEGER UNIQUE,
-                activo INTEGER NOT NULL DEFAULT 1,
+                activo INTEGER NOT NULL DEFAULT 1 CHECK (activo IN (0, 1)),
                 FOREIGN KEY (empleado_id) REFERENCES empleado(id) ON DELETE SET NULL
             );
             """,
@@ -92,8 +123,9 @@ def obtener_sentencias_sql(motor: str) -> list[str]:
         CREATE TABLE IF NOT EXISTS departamento (
             id INT PRIMARY KEY AUTO_INCREMENT,
             nombre VARCHAR(80) NOT NULL UNIQUE,
-            codigo VARCHAR(20) NOT NULL UNIQUE
-        );
+            codigo VARCHAR(20) NOT NULL UNIQUE,
+            gerente_id INT NULL
+        ) ENGINE=InnoDB;
         """,
         """
         CREATE TABLE IF NOT EXISTS empleado (
@@ -105,11 +137,12 @@ def obtener_sentencias_sql(motor: str) -> list[str]:
             fecha_contrato DATE,
             salario DECIMAL(12, 2) NOT NULL DEFAULT 0,
             competencia VARCHAR(120),
-            departamento_id INT,
+            departamento_id INT NULL,
             rol VARCHAR(20) NOT NULL DEFAULT 'empleado',
+            CHECK (salario >= 0),
             CHECK (rol IN ('admin', 'empleado')),
             FOREIGN KEY (departamento_id) REFERENCES departamento(id) ON DELETE SET NULL
-        );
+        ) ENGINE=InnoDB;
         """,
         """
         CREATE TABLE IF NOT EXISTS proyecto (
@@ -122,7 +155,7 @@ def obtener_sentencias_sql(motor: str) -> list[str]:
             pais VARCHAR(80),
             fecha_cierre DATE,
             CHECK (estado IN ('activo', 'cerrado'))
-        );
+        ) ENGINE=InnoDB;
         """,
         """
         CREATE TABLE IF NOT EXISTS empleado_proyecto (
@@ -131,7 +164,7 @@ def obtener_sentencias_sql(motor: str) -> list[str]:
             PRIMARY KEY (empleado_id, proyecto_id),
             FOREIGN KEY (empleado_id) REFERENCES empleado(id) ON DELETE CASCADE,
             FOREIGN KEY (proyecto_id) REFERENCES proyecto(id) ON DELETE CASCADE
-        );
+        ) ENGINE=InnoDB;
         """,
         """
         CREATE TABLE IF NOT EXISTS registro_tiempo (
@@ -149,7 +182,7 @@ def obtener_sentencias_sql(motor: str) -> list[str]:
             CHECK (estado IN ('pendiente', 'aprobado', 'rechazado')),
             FOREIGN KEY (empleado_id) REFERENCES empleado(id) ON DELETE CASCADE,
             FOREIGN KEY (proyecto_id) REFERENCES proyecto(id) ON DELETE CASCADE
-        );
+        ) ENGINE=InnoDB;
         """,
         """
         CREATE TABLE IF NOT EXISTS usuario (
@@ -160,21 +193,70 @@ def obtener_sentencias_sql(motor: str) -> list[str]:
             empleado_id INT UNIQUE,
             activo TINYINT(1) NOT NULL DEFAULT 1,
             CHECK (rol IN ('admin', 'empleado')),
+            CHECK (activo IN (0, 1)),
             FOREIGN KEY (empleado_id) REFERENCES empleado(id) ON DELETE SET NULL
-        );
+        ) ENGINE=InnoDB;
         """,
     ]
+
+
+def _asegurar_columna_gerente_id(cursor, motor: str) -> None:
+    """Agrega gerente_id (y su FK en MySQL) si se abre una base creada con una versión previa."""
+    if motor == "sqlite":
+        cursor.execute("PRAGMA table_info(departamento);")
+        columnas = {fila["name"] for fila in cursor.fetchall()}
+        if "gerente_id" not in columnas:
+            cursor.execute(
+                "ALTER TABLE departamento ADD COLUMN gerente_id INTEGER "
+                "REFERENCES empleado(id) ON DELETE SET NULL;"
+            )
+        return
+
+    # MySQL / MariaDB
+    cursor.execute(
+        """
+        SELECT COUNT(*) AS total
+        FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'departamento'
+          AND COLUMN_NAME = 'gerente_id'
+        """
+    )
+    if cursor.fetchone()["total"] == 0:
+        cursor.execute("ALTER TABLE departamento ADD COLUMN gerente_id INT NULL;")
+
+    cursor.execute(
+        """
+        SELECT COUNT(*) AS total
+        FROM information_schema.TABLE_CONSTRAINTS
+        WHERE CONSTRAINT_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'departamento'
+          AND CONSTRAINT_NAME = 'fk_departamento_gerente'
+        """
+    )
+    if cursor.fetchone()["total"] == 0:
+        cursor.execute(
+            """
+            ALTER TABLE departamento
+            ADD CONSTRAINT fk_departamento_gerente
+            FOREIGN KEY (gerente_id) REFERENCES empleado(id) ON DELETE SET NULL
+            """
+        )
 
 
 def crear_tablas() -> bool:
     conexion = None
     cursor = None
     try:
+        motor = obtener_motor()
+        if motor == "mysql":
+            asegurar_base_mysql()
+
         conexion = abrir_conexion()
         cursor = conexion.cursor()
-        motor = obtener_motor()
         for sql in obtener_sentencias_sql(motor):
             cursor.execute(sql)
+        _asegurar_columna_gerente_id(cursor, motor)
         conexion.commit()
         return True
     except Exception:
@@ -189,83 +271,6 @@ def crear_tablas() -> bool:
             conexion.close()
 
 
-def cargar_datos_prueba() -> None:
-    """Inserta 1 departamento, 1 admin, 2 empleados, 1 proyecto y asignaciones si la BD está vacía."""
-    conexion = None
-    cursor = None
-    p = obtener_placeholder()
-    try:
-        conexion = abrir_conexion()
-        cursor = conexion.cursor()
-
-        cursor.execute("SELECT COUNT(*) AS total FROM usuario")
-        fila_total = cursor.fetchone()
-        if fila_total["total"] > 0:
-            return  # Ya existen datos
-
-        # 1. Departamento
-        cursor.execute(
-            f"INSERT INTO departamento (nombre, codigo) VALUES ({p}, {p})",
-            ("Energía Solar", "ES01"),
-        )
-        depto_id = cursor.lastrowid
-
-        # 2. Empleados (1 admin + 2 empleados ficticios)
-        empleados = [
-            ("Javier Admin", "admin@ecotech.cl", "Av. Central 100", "911111111", "2024-01-10", 2500000, "Gestión", depto_id, "admin"),
-            ("Ana Pérez", "ana.perez@ecotech.cl", "Calle Norte 45", "922222222", "2024-03-15", 1400000, "Instalación", depto_id, "empleado"),
-            ("Luis Soto", "luis.soto@ecotech.cl", "Calle Sur 88", "933333333", "2024-05-20", 1350000, "Mantención", depto_id, "empleado"),
-        ]
-        emp_ids = []
-        for emp in empleados:
-            cursor.execute(
-                f"""INSERT INTO empleado
-                    (nombre, correo, direccion, telefono, fecha_contrato, salario, competencia, departamento_id, rol)
-                    VALUES ({p}, {p}, {p}, {p}, {p}, {p}, {p}, {p}, {p})""",
-                emp,
-            )
-            emp_ids.append(cursor.lastrowid)
-
-        # 3. Usuarios con hash seguro PBKDF2-SHA256
-        usuarios = [
-            ("admin", Usuario.generar_hash_password("Admin123!"), "admin", emp_ids[0], 1),
-            ("anaperez", Usuario.generar_hash_password("Clave123!"), "empleado", emp_ids[1], 1),
-            ("luissoto", Usuario.generar_hash_password("Clave123!"), "empleado", emp_ids[2], 1),
-        ]
-        for usr in usuarios:
-            cursor.execute(
-                f"""INSERT INTO usuario (username, password_hash, rol, empleado_id, activo)
-                    VALUES ({p}, {p}, {p}, {p}, {p})""",
-                usr,
-            )
-
-        # 4. Proyecto inicial activo y asignaciones
-        cursor.execute(
-            f"""INSERT INTO proyecto (nombre, descripcion, fecha_inicio, estado, ubicacion, pais)
-                VALUES ({p}, {p}, {p}, {p}, {p}, {p})""",
-            ("Planta Solar Norte", "Instalación de paneles fotovoltaicos", "2025-01-15", "activo", "Antofagasta", "Chile"),
-        )
-        proy_id = cursor.lastrowid
-
-        for emp_id in (emp_ids[1], emp_ids[2]):
-            cursor.execute(
-                f"INSERT INTO empleado_proyecto (empleado_id, proyecto_id) VALUES ({p}, {p})",
-                (emp_id, proy_id),
-            )
-
-        conexion.commit()
-    except Exception:
-        if conexion:
-            conexion.rollback()
-        print("Error al cargar datos de prueba iniciales.")
-    finally:
-        if cursor:
-            cursor.close()
-        if conexion:
-            conexion.close()
-
-
 if __name__ == "__main__":
     if crear_tablas():
-        cargar_datos_prueba()
-        print("Base de datos y datos de prueba preparados correctamente.")
+        print("Esquema de base de datos preparado correctamente.")

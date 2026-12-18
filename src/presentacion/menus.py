@@ -1,34 +1,128 @@
 # src/presentacion/menus.py
+from datetime import date
 from getpass import getpass
+import math
+
+from persistencia.crear_bd import crear_tablas
+from persistencia.semillas import cargar_semillas
+from servicios.api_externa_service import ApiExternaService
 from servicios.auth_service import AuthService
 from servicios.ecotech_service import EcoTechService
-from servicios.api_externa_service import ApiExternaService
 
 
-# --- Utilidades de entrada y visualización ---
+MAX_INT_BD = 2_147_483_647
 
-def _leer_entero(mensaje: str, permitir_vacio: bool = False) -> int | None:
+
+# --- Utilidades defensivas de entrada y visualización ---
+
+def _tiene_caracteres_control(texto: str) -> bool:
+    return any(ord(c) < 32 or ord(c) == 127 for c in texto)
+
+
+def _leer_texto(
+    mensaje: str,
+    permitir_vacio: bool = False,
+    max_len: int = 200,
+    nombre_campo: str = "campo",
+) -> str | None:
+    texto = input(mensaje).strip()
+    if not texto:
+        if permitir_vacio:
+            return None
+        raise ValueError(f"El {nombre_campo} no puede estar vacío.")
+    if _tiene_caracteres_control(texto):
+        raise ValueError(f"El {nombre_campo} contiene caracteres no permitidos.")
+    if len(texto) > max_len:
+        raise ValueError(f"El {nombre_campo} no puede superar los {max_len} caracteres.")
+    return texto
+
+
+def _leer_password(mensaje: str, max_len: int = 128) -> str:
+    clave = getpass(mensaje)
+    if len(clave) > max_len:
+        raise ValueError(f"La contraseña no puede superar los {max_len} caracteres.")
+    return clave
+
+
+def _leer_entero(
+    mensaje: str,
+    permitir_vacio: bool = False,
+    minimo: int = 1,
+    maximo: int = MAX_INT_BD,
+    nombre_campo: str = "valor",
+) -> int | None:
     texto = input(mensaje).strip()
     if permitir_vacio and not texto:
         return None
+    if len(texto) > 20:
+        raise ValueError(f"El {nombre_campo} ingresado es demasiado largo.")
     try:
-        return int(texto)
+        valor = int(texto)
     except ValueError as exc:
-        raise ValueError("Debe ingresar un número entero válido.") from exc
+        raise ValueError(f"Debe ingresar un número entero válido para {nombre_campo}.") from exc
+    if valor < minimo or valor > maximo:
+        raise ValueError(f"El {nombre_campo} debe estar entre {minimo} y {maximo}.")
+    return valor
 
 
-def _leer_float(mensaje: str, permitir_vacio: bool = False) -> float | None:
+def _leer_float(
+    mensaje: str,
+    permitir_vacio: bool = False,
+    minimo: float | None = None,
+    maximo: float | None = None,
+    nombre_campo: str = "valor",
+) -> float | None:
     texto = input(mensaje).strip().replace(",", ".")
     if permitir_vacio and not texto:
         return None
+    if len(texto) > 40:
+        raise ValueError(f"El {nombre_campo} ingresado es demasiado largo.")
     try:
-        return float(texto)
+        valor = float(texto)
     except ValueError as exc:
-        raise ValueError("Debe ingresar un valor numérico válido.") from exc
+        raise ValueError(f"Debe ingresar un valor numérico válido para {nombre_campo}.") from exc
+    if not math.isfinite(valor):
+        raise ValueError(f"El {nombre_campo} debe ser un número finito (no NaN ni infinito).")
+    if minimo is not None and valor < minimo:
+        raise ValueError(f"El {nombre_campo} no puede ser menor a {minimo}.")
+    if maximo is not None and valor > maximo:
+        raise ValueError(f"El {nombre_campo} no puede superar {maximo}.")
+    return valor
+
+
+def _leer_fecha(
+    mensaje: str,
+    permitir_vacio: bool = False,
+    nombre_campo: str = "fecha",
+) -> str | None:
+    texto = _leer_texto(mensaje, permitir_vacio=permitir_vacio, max_len=20, nombre_campo=nombre_campo)
+    if texto is None:
+        return None
+    try:
+        fecha_ok = date.fromisoformat(texto)
+        return fecha_ok.isoformat()
+    except ValueError as exc:
+        raise ValueError(
+            f"La {nombre_campo} debe tener formato AAAA-MM-DD válido (ej. 2026-12-18)."
+        ) from exc
 
 
 def _confirmar(mensaje: str) -> bool:
-    return input(f"{mensaje} (s/n): ").strip().lower() == "s"
+    resp = input(f"{mensaje} (s/n): ").strip().lower()
+    return resp in ("s", "si", "sí")
+
+
+def _manejar_error(error: Exception) -> None:
+    if isinstance(error, (ValueError, TypeError, PermissionError, RuntimeError, OverflowError)):
+        print(f"Aviso: {error}")
+    else:
+        print("Aviso: Ocurrió un error inesperado y la operación fue cancelada de forma segura.")
+
+
+def _imprimir_proyecto(p) -> None:
+    cierre = f" | Cierre: {p.fecha_cierre}" if p.fecha_cierre else ""
+    ubic = f" | {p.ubicacion}, {p.pais}" if p.ubicacion or p.pais else ""
+    print(f"  {p}{cierre}{ubic}")
 
 
 def _imprimir_registro(r, incluir_empleado: bool = True) -> None:
@@ -69,12 +163,16 @@ def _imprimir_indicadores(res: dict) -> None:
 
 
 def _opcion_consultar_clima() -> None:
-    ciudad = input("Ciudad a consultar (ej. La Serena, Santiago, Antofagasta): ").strip()
+    ciudad = _leer_texto(
+        "Ciudad a consultar (ej. La Serena, Santiago, Antofagasta): ",
+        max_len=ApiExternaService.MAX_CIUDAD,
+        nombre_campo="ciudad",
+    )
     lat = None
     lon = None
     if _confirmar("¿Desea ingresar coordenadas manuales (lat/lon)?"):
-        lat = _leer_float("Latitud (-90 a 90): ")
-        lon = _leer_float("Longitud (-180 a 180): ")
+        lat = _leer_float("Latitud (-90 a 90): ", minimo=-90.0, maximo=90.0, nombre_campo="latitud")
+        lon = _leer_float("Longitud (-180 a 180): ", minimo=-180.0, maximo=180.0, nombre_campo="longitud")
     res = ApiExternaService.consultar_clima(ciudad, latitud=lat, longitud=lon)
     _imprimir_clima(res)
 
@@ -84,15 +182,128 @@ def _opcion_consultar_indicadores() -> None:
     _imprimir_indicadores(res)
 
 
-# --- Autenticación ---
+# --- Autenticación, autorregistro y semillas ---
 
 def solicitar_login(auth_service: AuthService):
-    print("\n==================================")
-    print("   BIENVENIDO A ECOTECH SOLUTIONS ")
-    print("==================================")
+    print("\n--- INICIAR SESIÓN ---")
     username = input("Usuario: ").strip()
     password = getpass("Contraseña: ")
     return auth_service.iniciar_sesion(username, password)
+
+
+def _opcion_registrar_usuario(auth_service: AuthService, service: EcoTechService) -> None:
+    print("\n--- REGISTRAR NUEVO USUARIO (ROL: EMPLEADO) ---")
+    print("Por seguridad, el registro público siempre asigna el rol 'empleado'.")
+
+    if not crear_tablas():
+        raise RuntimeError("No se pudo preparar la base de datos para el registro.")
+
+    nombre = _leer_texto("Nombre completo: ", max_len=80, nombre_campo="nombre")
+    correo = _leer_texto("Correo electrónico: ", max_len=150, nombre_campo="correo")
+    username = _leer_texto(
+        "Nombre de usuario (mín. 3, máx. 50, sin espacios): ",
+        max_len=50,
+        nombre_campo="nombre de usuario",
+    )
+    clave = _leer_password("Contraseña (mín. 6 caracteres): ")
+    clave2 = _leer_password("Confirmar contraseña: ")
+
+    direccion = _leer_texto("Dirección (opcional): ", permitir_vacio=True, max_len=200, nombre_campo="dirección")
+    telefono = _leer_texto("Teléfono (opcional): ", permitir_vacio=True, max_len=30, nombre_campo="teléfono")
+    fecha_contrato = _leer_fecha(
+        "Fecha de contrato AAAA-MM-DD (opcional): ",
+        permitir_vacio=True,
+        nombre_campo="fecha de contrato",
+    )
+    competencia = _leer_texto(
+        "Competencia / especialidad (opcional): ",
+        permitir_vacio=True,
+        max_len=120,
+        nombre_campo="competencia",
+    )
+
+    depto_id = None
+    deptos = service.listar_departamentos()
+    if deptos:
+        print("Departamentos disponibles:")
+        for d in deptos:
+            print(f"  [{d.id}] {d}")
+        depto_id = _leer_entero(
+            "ID Departamento (Enter para omitir): ",
+            permitir_vacio=True,
+            nombre_campo="ID de departamento",
+        )
+
+    emp_id = auth_service.registrar_usuario_publico(
+        nombre=nombre,
+        correo=correo,
+        username=username,
+        password_plano=clave,
+        password_confirmacion=clave2,
+        direccion=direccion,
+        telefono=telefono,
+        fecha_contrato_str=fecha_contrato,
+        competencia=competencia,
+        departamento_id=depto_id,
+    )
+    print(f"\nCuenta creada correctamente (ID Empleado: {emp_id}, rol: empleado).")
+    print("Ahora puedes elegir la opción 1 para iniciar sesión.")
+
+
+def _opcion_cargar_semillas() -> None:
+    print("\n--- CARGAR DATOS DE EJEMPLO (SEMILLAS) ---")
+    if not crear_tablas():
+        print("Aviso: No se pudo crear o verificar el esquema de la base de datos.")
+        return
+
+    resumen = cargar_semillas()
+    if not isinstance(resumen, dict):
+        print("Semillas ejecutadas correctamente.")
+        return
+
+    total_nuevos = sum(resumen.values())
+    print(f"Resultado: {resumen}")
+    if total_nuevos == 0:
+        print(
+            "Los datos semilla ya existían. No se duplicaron registros ni se sobrescribieron "
+            "las contraseñas actuales (si deseas reiniciarlas desde .env, borra la BD local y vuelve a cargar)."
+        )
+    else:
+        print("Datos iniciales cargados correctamente.")
+        if resumen.get("usuarios", 0) > 0:
+            print(
+                "Cuentas semilla creadas: 'admin' (ADMIN_PASSWORD), 'anaperez' y 'luissoto' "
+                "(DEMO_EMPLEADO_PASSWORD) según tu archivo .env."
+            )
+
+
+def menu_acceso(auth_service: AuthService, service: EcoTechService):
+    """Menú inicial antes de iniciar sesión. Retorna un Usuario autenticado o None para salir."""
+    while True:
+        print("\n==========================================")
+        print("      BIENVENIDO A ECOTECH SOLUTIONS      ")
+        print("==========================================")
+        print("1. Iniciar sesión")
+        print("2. Registrar nuevo usuario (rol: empleado)")
+        print("3. Cargar datos de ejemplo (semillas)")
+        print("0. Salir")
+        op = input("Seleccione una opción: ").strip()
+
+        try:
+            if op == "1":
+                return solicitar_login(auth_service)
+            elif op == "2":
+                _opcion_registrar_usuario(auth_service, service)
+            elif op == "3":
+                _opcion_cargar_semillas()
+            elif op == "0":
+                return None
+            else:
+                print("Opción inválida. Ingrese 1, 2, 3 o 0.")
+        except (ValueError, TypeError, PermissionError, RuntimeError, OverflowError) as error:
+            print(f"\nError de acceso: {error}")
+        except Exception:
+            print("\nError inesperado controlado. Intente nuevamente.")
 
 
 # --- Submenús Administrador ---
@@ -116,9 +327,20 @@ def _submenu_departamentos(usuario, service: EcoTechService) -> None:
                     print(f"  [{d.id}] {d}")
 
             elif op == "2":
-                nombre = input("Nombre: ").strip()
-                codigo = input("Código: ").strip()
-                nuevo_id = service.crear_departamento(usuario, nombre, codigo)
+                nombre = _leer_texto("Nombre: ", max_len=80, nombre_campo="nombre")
+                codigo = _leer_texto("Código: ", max_len=20, nombre_campo="código")
+                empleados = service.listar_empleados(usuario)
+                gerente_id = None
+                if empleados:
+                    print("Empleados disponibles para gerente (opcional):")
+                    for e in empleados:
+                        print(f"  {e}")
+                    gerente_id = _leer_entero(
+                        "ID Gerente (Enter para omitir): ",
+                        permitir_vacio=True,
+                        nombre_campo="ID de gerente",
+                    )
+                nuevo_id = service.crear_departamento(usuario, nombre, codigo, gerente_id=gerente_id)
                 print(f"Departamento creado correctamente (ID: {nuevo_id}).")
 
             elif op == "3":
@@ -128,10 +350,42 @@ def _submenu_departamentos(usuario, service: EcoTechService) -> None:
                     continue
                 for d in deptos:
                     print(f"  [{d.id}] {d}")
-                depto_id = _leer_entero("ID del departamento a actualizar: ")
-                nombre = input("Nuevo nombre (Enter para mantener): ").strip() or None
-                codigo = input("Nuevo código (Enter para mantener): ").strip() or None
-                if service.actualizar_departamento(usuario, depto_id, nombre=nombre, codigo=codigo):
+                depto_id = _leer_entero("ID del departamento a actualizar: ", nombre_campo="ID de departamento")
+                nombre = _leer_texto(
+                    "Nuevo nombre (Enter para mantener): ",
+                    permitir_vacio=True,
+                    max_len=80,
+                    nombre_campo="nombre",
+                )
+                codigo = _leer_texto(
+                    "Nuevo código (Enter para mantener): ",
+                    permitir_vacio=True,
+                    max_len=20,
+                    nombre_campo="código",
+                )
+
+                empleados = service.listar_empleados(usuario)
+                for e in empleados:
+                    print(f"  {e}")
+                ger_txt = input("Nuevo ID Gerente ('-' para quitar, Enter para mantener): ").strip()
+                quitar_gerente = ger_txt == "-"
+                gerente_id = None
+                if ger_txt and not quitar_gerente:
+                    try:
+                        gerente_id = int(ger_txt)
+                    except ValueError as exc:
+                        raise ValueError("El ID de gerente debe ser un entero positivo o '-'.") from exc
+                    if gerente_id < 1 or gerente_id > MAX_INT_BD:
+                        raise ValueError("El ID de gerente debe ser un entero positivo.")
+
+                if service.actualizar_departamento(
+                    usuario,
+                    depto_id,
+                    nombre=nombre,
+                    codigo=codigo,
+                    gerente_id=gerente_id,
+                    quitar_gerente=quitar_gerente,
+                ):
                     print("Departamento actualizado correctamente.")
                 else:
                     print("No se realizaron cambios.")
@@ -143,7 +397,7 @@ def _submenu_departamentos(usuario, service: EcoTechService) -> None:
                     continue
                 for d in deptos:
                     print(f"  [{d.id}] {d}")
-                depto_id = _leer_entero("ID del departamento a eliminar: ")
+                depto_id = _leer_entero("ID del departamento a eliminar: ", nombre_campo="ID de departamento")
                 if _confirmar(f"¿Confirma eliminar el departamento ID {depto_id}?"):
                     if service.eliminar_departamento(usuario, depto_id):
                         print("Departamento eliminado correctamente.")
@@ -154,8 +408,8 @@ def _submenu_departamentos(usuario, service: EcoTechService) -> None:
                 break
             else:
                 print("Opción inválida.")
-        except (ValueError, PermissionError, RuntimeError) as error:
-            print(f"Aviso: {error}")
+        except Exception as error:
+            _manejar_error(error)
 
 
 def _submenu_empleados(usuario, service: EcoTechService) -> None:
@@ -178,31 +432,65 @@ def _submenu_empleados(usuario, service: EcoTechService) -> None:
                     print(f"  {e}")
 
             elif op == "2":
-                emp_id = _leer_entero("ID del empleado: ")
+                empleados = service.listar_empleados(usuario)
+                if not empleados:
+                    print("No hay empleados registrados.")
+                    continue
+                for e in empleados:
+                    print(f"  {e}")
+                emp_id = _leer_entero("ID del empleado: ", nombre_campo="ID de empleado")
                 emp = service.obtener_empleado(usuario, emp_id)
                 print("\nDetalle del empleado:")
                 for k, v in emp.consultar_perfil().items():
                     print(f"  - {k}: {v if v is not None else 'No registrado'}")
 
             elif op == "3":
-                nombre = input("Nombre: ").strip()
-                correo = input("Correo: ").strip()
-                username = input("Usuario login (mín. 3 caracteres, sin espacios): ").strip()
-                clave = getpass("Contraseña inicial (mín. 6 caracteres): ")
-                salario = _leer_float("Salario [0]: ", permitir_vacio=True)
-                salario = 0.0 if salario is None else salario
-                direccion = input("Dirección (opcional): ").strip() or None
-                telefono = input("Teléfono (opcional): ").strip() or None
-                fecha_contrato = input("Fecha de contrato AAAA-MM-DD (opcional): ").strip() or None
-                competencia = input("Competencia / especialidad (opcional): ").strip() or None
+                nombre = _leer_texto("Nombre: ", max_len=80, nombre_campo="nombre")
+                correo = _leer_texto("Correo: ", max_len=150, nombre_campo="correo")
+                username = _leer_texto(
+                    "Usuario login (mín. 3 caracteres, sin espacios): ",
+                    max_len=50,
+                    nombre_campo="nombre de usuario",
+                )
+                clave = _leer_password("Contraseña inicial (mín. 6 caracteres): ")
+                clave2 = _leer_password("Confirmar contraseña inicial: ")
+                if clave != clave2:
+                    raise ValueError("Las contraseñas no coinciden.")
 
+                salario = _leer_float("Salario [0]: ", permitir_vacio=True, minimo=0.0, nombre_campo="salario")
+                salario = 0.0 if salario is None else salario
+                direccion = _leer_texto("Dirección (opcional): ", permitir_vacio=True, max_len=200, nombre_campo="dirección")
+                telefono = _leer_texto("Teléfono (opcional): ", permitir_vacio=True, max_len=30, nombre_campo="teléfono")
+                fecha_contrato = _leer_fecha(
+                    "Fecha de contrato AAAA-MM-DD (opcional): ",
+                    permitir_vacio=True,
+                    nombre_campo="fecha de contrato",
+                )
+                competencia = _leer_texto(
+                    "Competencia / especialidad (opcional): ",
+                    permitir_vacio=True,
+                    max_len=120,
+                    nombre_campo="competencia",
+                )
+
+                depto_id = None
                 deptos = service.listar_departamentos()
                 if deptos:
                     print("Departamentos disponibles:")
                     for d in deptos:
                         print(f"  [{d.id}] {d}")
-                depto_id = _leer_entero("ID Departamento (Enter para omitir): ", permitir_vacio=True)
-                rol = input("Rol (admin/empleado) [empleado]: ").strip() or "empleado"
+                    depto_id = _leer_entero(
+                        "ID Departamento (Enter para omitir): ",
+                        permitir_vacio=True,
+                        nombre_campo="ID de departamento",
+                    )
+
+                rol = _leer_texto(
+                    "Rol (admin/empleado) [empleado]: ",
+                    permitir_vacio=True,
+                    max_len=20,
+                    nombre_campo="rol",
+                ) or "empleado"
 
                 nuevo_id = service.crear_empleado_con_usuario(
                     usuario_actual=usuario,
@@ -221,20 +509,47 @@ def _submenu_empleados(usuario, service: EcoTechService) -> None:
                 print(f"Empleado y usuario creados correctamente (ID Empleado: {nuevo_id}).")
 
             elif op == "4":
-                for e in service.listar_empleados(usuario):
+                empleados = service.listar_empleados(usuario)
+                if not empleados:
+                    print("No hay empleados para actualizar.")
+                    continue
+                for e in empleados:
                     print(f"  {e}")
-                emp_id = _leer_entero("ID del empleado a actualizar: ")
+                emp_id = _leer_entero("ID del empleado a actualizar: ", nombre_campo="ID de empleado")
                 print("(Presione Enter en cualquier campo para mantener su valor actual)")
-                nombre = input("Nuevo nombre: ").strip() or None
-                correo = input("Nuevo correo: ").strip() or None
-                direccion_raw = input("Nueva dirección ('-' para vaciar): ")
-                direccion = "" if direccion_raw.strip() == "-" else (direccion_raw.strip() or None)
-                telefono_raw = input("Nuevo teléfono ('-' para vaciar): ")
-                telefono = "" if telefono_raw.strip() == "-" else (telefono_raw.strip() or None)
-                fecha_contrato = input("Nueva fecha de contrato (AAAA-MM-DD): ").strip() or None
-                salario = _leer_float("Nuevo salario: ", permitir_vacio=True)
-                comp_raw = input("Nueva competencia ('-' para vaciar): ")
-                competencia = "" if comp_raw.strip() == "-" else (comp_raw.strip() or None)
+                nombre = _leer_texto("Nuevo nombre: ", permitir_vacio=True, max_len=80, nombre_campo="nombre")
+                correo = _leer_texto("Nuevo correo: ", permitir_vacio=True, max_len=150, nombre_campo="correo")
+
+                direccion_raw = _leer_texto(
+                    "Nueva dirección ('-' para vaciar): ",
+                    permitir_vacio=True,
+                    max_len=200,
+                    nombre_campo="dirección",
+                )
+                direccion = "" if direccion_raw == "-" else direccion_raw
+
+                telefono_raw = _leer_texto(
+                    "Nuevo teléfono ('-' para vaciar): ",
+                    permitir_vacio=True,
+                    max_len=30,
+                    nombre_campo="teléfono",
+                )
+                telefono = "" if telefono_raw == "-" else telefono_raw
+
+                fecha_contrato = _leer_fecha(
+                    "Nueva fecha de contrato (AAAA-MM-DD): ",
+                    permitir_vacio=True,
+                    nombre_campo="fecha de contrato",
+                )
+                salario = _leer_float("Nuevo salario: ", permitir_vacio=True, minimo=0.0, nombre_campo="salario")
+
+                comp_raw = _leer_texto(
+                    "Nueva competencia ('-' para vaciar): ",
+                    permitir_vacio=True,
+                    max_len=120,
+                    nombre_campo="competencia",
+                )
+                competencia = "" if comp_raw == "-" else comp_raw
 
                 for d in service.listar_departamentos():
                     print(f"  [{d.id}] {d}")
@@ -245,9 +560,16 @@ def _submenu_empleados(usuario, service: EcoTechService) -> None:
                     try:
                         depto_id = int(depto_txt)
                     except ValueError as exc:
-                        raise ValueError("El ID de departamento debe ser un número entero o '-'.") from exc
+                        raise ValueError("El ID de departamento debe ser un entero positivo o '-'.") from exc
+                    if depto_id < 1 or depto_id > MAX_INT_BD:
+                        raise ValueError("El ID de departamento debe ser un entero positivo.")
 
-                rol = input("Nuevo rol (admin/empleado): ").strip() or None
+                rol = _leer_texto(
+                    "Nuevo rol (admin/empleado): ",
+                    permitir_vacio=True,
+                    max_len=20,
+                    nombre_campo="rol",
+                )
                 actualizado = service.actualizar_empleado(
                     usuario_actual=usuario,
                     empleado_id=emp_id,
@@ -265,9 +587,13 @@ def _submenu_empleados(usuario, service: EcoTechService) -> None:
                 print("Empleado actualizado correctamente." if actualizado else "No se realizaron cambios.")
 
             elif op == "5":
-                for e in service.listar_empleados(usuario):
+                empleados = service.listar_empleados(usuario)
+                if not empleados:
+                    print("No hay empleados para eliminar.")
+                    continue
+                for e in empleados:
                     print(f"  {e}")
-                emp_id = _leer_entero("ID del empleado a eliminar: ")
+                emp_id = _leer_entero("ID del empleado a eliminar: ", nombre_campo="ID de empleado")
                 if _confirmar(f"¿Confirma eliminar el empleado ID {emp_id} (y sus asignaciones/registros)?"):
                     if service.eliminar_empleado(usuario, emp_id):
                         print("Empleado eliminado correctamente.")
@@ -278,8 +604,8 @@ def _submenu_empleados(usuario, service: EcoTechService) -> None:
                 break
             else:
                 print("Opción inválida.")
-        except (ValueError, PermissionError, RuntimeError) as error:
-            print(f"Aviso: {error}")
+        except Exception as error:
+            _manejar_error(error)
 
 
 def _submenu_usuarios(usuario, service: EcoTechService) -> None:
@@ -301,19 +627,27 @@ def _submenu_usuarios(usuario, service: EcoTechService) -> None:
                     print(f"  {u}{emp_txt}")
 
             elif op == "2":
-                for u in service.listar_usuarios(usuario):
+                usuarios = service.listar_usuarios(usuario)
+                if not usuarios:
+                    print("No hay usuarios registrados.")
+                    continue
+                for u in usuarios:
                     print(f"  {u}")
-                usr_id = _leer_entero("ID del usuario: ")
-                nuevo_rol = input("Nuevo rol (admin/empleado): ").strip()
+                usr_id = _leer_entero("ID del usuario: ", nombre_campo="ID de usuario")
+                nuevo_rol = _leer_texto("Nuevo rol (admin/empleado): ", max_len=20, nombre_campo="rol")
                 if service.cambiar_rol_usuario(usuario, usr_id, nuevo_rol):
                     print("Rol actualizado correctamente (y sincronizado con empleado si aplica).")
                 else:
                     print("No se realizaron cambios.")
 
             elif op == "3":
-                for u in service.listar_usuarios(usuario):
+                usuarios = service.listar_usuarios(usuario)
+                if not usuarios:
+                    print("No hay usuarios registrados.")
+                    continue
+                for u in usuarios:
                     print(f"  {u}")
-                usr_id = _leer_entero("ID del usuario a eliminar: ")
+                usr_id = _leer_entero("ID del usuario a eliminar: ", nombre_campo="ID de usuario")
                 if _confirmar(f"¿Confirma eliminar el usuario ID {usr_id}?"):
                     if service.eliminar_usuario(usuario, usr_id):
                         print("Usuario eliminado correctamente.")
@@ -324,8 +658,8 @@ def _submenu_usuarios(usuario, service: EcoTechService) -> None:
                 break
             else:
                 print("Opción inválida.")
-        except (ValueError, PermissionError, RuntimeError) as error:
-            print(f"Aviso: {error}")
+        except Exception as error:
+            _manejar_error(error)
 
 
 def _submenu_proyectos(usuario, service: EcoTechService) -> None:
@@ -347,16 +681,33 @@ def _submenu_proyectos(usuario, service: EcoTechService) -> None:
                 if not proyectos:
                     print("No hay proyectos registrados.")
                 for p in proyectos:
-                    cierre = f" | Cierre: {p.fecha_cierre}" if p.fecha_cierre else ""
-                    ubic = f" | {p.ubicacion}, {p.pais}" if p.ubicacion or p.pais else ""
-                    print(f"  {p}{cierre}{ubic}")
+                    _imprimir_proyecto(p)
 
             elif op == "2":
-                nombre = input("Nombre: ").strip()
-                descripcion = input("Descripción: ").strip()
-                ubicacion = input("Ubicación/Ciudad (opcional): ").strip()
-                pais = input("País (opcional): ").strip()
-                fecha_inicio = input("Fecha de inicio AAAA-MM-DD (Enter = hoy): ").strip() or None
+                nombre = _leer_texto("Nombre: ", max_len=120, nombre_campo="nombre")
+                descripcion = _leer_texto(
+                    "Descripción (opcional): ",
+                    permitir_vacio=True,
+                    max_len=500,
+                    nombre_campo="descripción",
+                ) or ""
+                ubicacion = _leer_texto(
+                    "Ubicación/Ciudad (opcional): ",
+                    permitir_vacio=True,
+                    max_len=100,
+                    nombre_campo="ubicación",
+                ) or ""
+                pais = _leer_texto(
+                    "País (opcional): ",
+                    permitir_vacio=True,
+                    max_len=100,
+                    nombre_campo="país",
+                ) or ""
+                fecha_inicio = _leer_fecha(
+                    "Fecha de inicio AAAA-MM-DD (Enter = hoy): ",
+                    permitir_vacio=True,
+                    nombre_campo="fecha de inicio",
+                )
                 nuevo_id = service.crear_proyecto(
                     usuario,
                     nombre=nombre,
@@ -373,18 +724,33 @@ def _submenu_proyectos(usuario, service: EcoTechService) -> None:
                     print("No hay proyectos para actualizar.")
                     continue
                 for p in proyectos:
-                    print(f"  {p}")
-                proy_id = _leer_entero("ID del proyecto a actualizar: ")
+                    _imprimir_proyecto(p)
+                proy_id = _leer_entero("ID del proyecto a actualizar: ", nombre_campo="ID de proyecto")
                 print("(Presione Enter en cualquier campo para mantener su valor actual)")
-                nombre = input("Nuevo nombre: ").strip() or None
-                desc_raw = input("Nueva descripción: ")
-                descripcion = desc_raw if desc_raw.strip() else None
-                ubic_raw = input("Nueva ubicación/ciudad: ")
-                ubicacion = ubic_raw if ubic_raw.strip() else None
-                pais_raw = input("Nuevo país: ")
-                pais = pais_raw if pais_raw.strip() else None
-                fecha_inicio = input("Nueva fecha de inicio (AAAA-MM-DD): ").strip() or None
-                fecha_cierre = input("Nueva fecha de cierre (AAAA-MM-DD): ").strip() or None
+                nombre = _leer_texto("Nuevo nombre: ", permitir_vacio=True, max_len=120, nombre_campo="nombre")
+                descripcion = _leer_texto(
+                    "Nueva descripción: ",
+                    permitir_vacio=True,
+                    max_len=500,
+                    nombre_campo="descripción",
+                )
+                ubicacion = _leer_texto(
+                    "Nueva ubicación/ciudad: ",
+                    permitir_vacio=True,
+                    max_len=100,
+                    nombre_campo="ubicación",
+                )
+                pais = _leer_texto("Nuevo país: ", permitir_vacio=True, max_len=100, nombre_campo="país")
+                fecha_inicio = _leer_fecha(
+                    "Nueva fecha de inicio (AAAA-MM-DD): ",
+                    permitir_vacio=True,
+                    nombre_campo="fecha de inicio",
+                )
+                fecha_cierre = _leer_fecha(
+                    "Nueva fecha de cierre (AAAA-MM-DD): ",
+                    permitir_vacio=True,
+                    nombre_campo="fecha de cierre",
+                )
 
                 actualizado = service.actualizar_proyecto(
                     usuario_actual=usuario,
@@ -399,16 +765,26 @@ def _submenu_proyectos(usuario, service: EcoTechService) -> None:
                 print("Proyecto actualizado correctamente." if actualizado else "No se realizaron cambios.")
 
             elif op == "4":
+                empleados = service.listar_empleados(usuario)
+                proyectos = service.listar_proyectos(usuario)
+                if not empleados:
+                    print("No hay empleados registrados para asignar.")
+                    continue
+                if not proyectos:
+                    print("No hay proyectos registrados para asignar.")
+                    continue
                 print("Empleados:")
-                for e in service.listar_empleados(usuario):
+                for e in empleados:
                     print(f"  {e}")
-                eid = _leer_entero("ID Empleado: ")
+                eid = _leer_entero("ID Empleado: ", nombre_campo="ID de empleado")
                 print("Proyectos:")
-                for p in service.listar_proyectos(usuario):
-                    print(f"  {p}")
-                pid = _leer_entero("ID Proyecto: ")
-                service.asignar_empleado_proyecto(usuario, eid, pid)
-                print("Empleado asignado al proyecto.")
+                for p in proyectos:
+                    _imprimir_proyecto(p)
+                pid = _leer_entero("ID Proyecto: ", nombre_campo="ID de proyecto")
+                if service.asignar_empleado_proyecto(usuario, eid, pid):
+                    print("Empleado asignado al proyecto correctamente.")
+                else:
+                    print("El empleado ya estaba asignado a ese proyecto.")
 
             elif op == "5":
                 proyectos = service.listar_proyectos(usuario)
@@ -416,9 +792,13 @@ def _submenu_proyectos(usuario, service: EcoTechService) -> None:
                     print("No hay proyectos registrados.")
                     continue
                 for p in proyectos:
-                    print(f"  {p}")
-                pid = _leer_entero("ID del proyecto a cerrar: ")
-                fecha_cierre = input("Fecha de cierre AAAA-MM-DD (Enter = hoy): ").strip() or None
+                    _imprimir_proyecto(p)
+                pid = _leer_entero("ID del proyecto a cerrar: ", nombre_campo="ID de proyecto")
+                fecha_cierre = _leer_fecha(
+                    "Fecha de cierre AAAA-MM-DD (Enter = hoy): ",
+                    permitir_vacio=True,
+                    nombre_campo="fecha de cierre",
+                )
                 if _confirmar(f"¿Confirma cerrar el proyecto ID {pid}? Esta acción bloquea cambios futuros"):
                     service.cerrar_proyecto(usuario, pid, fecha_cierre_str=fecha_cierre)
                     print("Proyecto cerrado correctamente.")
@@ -429,8 +809,8 @@ def _submenu_proyectos(usuario, service: EcoTechService) -> None:
                     print("No hay proyectos registrados.")
                     continue
                 for p in proyectos:
-                    print(f"  {p}")
-                pid = _leer_entero("ID del proyecto: ")
+                    _imprimir_proyecto(p)
+                pid = _leer_entero("ID del proyecto: ", nombre_campo="ID de proyecto")
                 resumen = service.resumen_horas_proyecto(usuario, pid)
                 print(f"\nResumen: {resumen['proyecto_nombre']} ({resumen['estado']})")
                 if not resumen["horas_por_empleado"]:
@@ -446,8 +826,8 @@ def _submenu_proyectos(usuario, service: EcoTechService) -> None:
                     print("No hay proyectos para eliminar.")
                     continue
                 for p in proyectos:
-                    print(f"  {p}")
-                pid = _leer_entero("ID del proyecto a eliminar: ")
+                    _imprimir_proyecto(p)
+                pid = _leer_entero("ID del proyecto a eliminar: ", nombre_campo="ID de proyecto")
                 if _confirmar(f"¿Confirma eliminar el proyecto ID {pid} (y sus registros asociados)?"):
                     if service.eliminar_proyecto(usuario, pid):
                         print("Proyecto eliminado correctamente.")
@@ -458,8 +838,8 @@ def _submenu_proyectos(usuario, service: EcoTechService) -> None:
                 break
             else:
                 print("Opción inválida.")
-        except (ValueError, PermissionError, RuntimeError) as error:
-            print(f"Aviso: {error}")
+        except Exception as error:
+            _manejar_error(error)
 
 
 def _submenu_registros_admin(usuario, service: EcoTechService) -> None:
@@ -480,17 +860,24 @@ def _submenu_registros_admin(usuario, service: EcoTechService) -> None:
                     continue
                 for r in pendientes:
                     _imprimir_registro(r)
-                rid = _leer_entero("ID del registro a revisar: ")
+                rid = _leer_entero("ID del registro a revisar: ", nombre_campo="ID de registro")
+                if not any(r.id_registro == rid for r in pendientes):
+                    print("El ID ingresado no corresponde a un registro pendiente.")
+                    continue
                 accion = input("¿(A)probar o (R)echazar?: ").strip().upper()
                 if accion == "A":
                     service.aprobar_registro(usuario, rid)
                     print("Registro aprobado correctamente.")
                 elif accion == "R":
-                    motivo = input("Motivo obligatorio del rechazo: ").strip()
+                    motivo = _leer_texto(
+                        "Motivo obligatorio del rechazo: ",
+                        max_len=300,
+                        nombre_campo="motivo de rechazo",
+                    )
                     service.rechazar_registro(usuario, rid, motivo)
                     print("Registro rechazado y motivo guardado.")
                 else:
-                    print("Acción no válida.")
+                    print("Acción no válida. Ingrese 'A' o 'R'.")
 
             elif op == "2":
                 regs = service.listar_todos_los_registros(usuario)
@@ -500,9 +887,13 @@ def _submenu_registros_admin(usuario, service: EcoTechService) -> None:
                     _imprimir_registro(r)
 
             elif op == "3":
-                for p in service.listar_proyectos(usuario):
-                    print(f"  {p}")
-                pid = _leer_entero("ID del proyecto: ")
+                proyectos = service.listar_proyectos(usuario)
+                if not proyectos:
+                    print("No hay proyectos registrados.")
+                    continue
+                for p in proyectos:
+                    _imprimir_proyecto(p)
+                pid = _leer_entero("ID del proyecto: ", nombre_campo="ID de proyecto")
                 regs = service.listar_registros_por_proyecto(usuario, pid)
                 if not regs:
                     print("Este proyecto no tiene registros de tiempo.")
@@ -516,7 +907,7 @@ def _submenu_registros_admin(usuario, service: EcoTechService) -> None:
                     continue
                 for r in regs:
                     _imprimir_registro(r)
-                rid = _leer_entero("ID del registro a eliminar: ")
+                rid = _leer_entero("ID del registro a eliminar: ", nombre_campo="ID de registro")
                 if _confirmar(f"¿Confirma eliminar el registro ID {rid}?"):
                     if service.eliminar_registro(usuario, rid):
                         print("Registro eliminado correctamente.")
@@ -527,8 +918,8 @@ def _submenu_registros_admin(usuario, service: EcoTechService) -> None:
                 break
             else:
                 print("Opción inválida.")
-        except (ValueError, PermissionError, RuntimeError) as error:
-            print(f"Aviso: {error}")
+        except Exception as error:
+            _manejar_error(error)
 
 
 # --- Menús principales ---
@@ -566,8 +957,8 @@ def menu_admin(usuario, service: EcoTechService) -> None:
                 break
             else:
                 print("Opción inválida.")
-        except (ValueError, PermissionError, RuntimeError) as error:
-            print(f"Aviso: {error}")
+        except Exception as error:
+            _manejar_error(error)
 
 
 def menu_empleado(usuario, service: EcoTechService) -> None:
@@ -596,7 +987,7 @@ def menu_empleado(usuario, service: EcoTechService) -> None:
                 if not proyectos:
                     print("No tienes proyectos asignados.")
                 for p in proyectos:
-                    print(f"  {p}")
+                    _imprimir_proyecto(p)
 
             elif op == "3":
                 regs = service.listar_mis_registros(usuario)
@@ -611,11 +1002,34 @@ def menu_empleado(usuario, service: EcoTechService) -> None:
                     print("No tienes proyectos asignados para registrar horas.")
                     continue
                 for p in proyectos:
-                    print(f"  {p}")
-                pid = _leer_entero("ID Proyecto: ")
-                fecha_str = input("Fecha (AAAA-MM-DD): ").strip()
-                horas = _leer_float("Horas trabajadas (> 0 y <= 24): ")
-                desc = input("Descripción: ").strip()
+                    _imprimir_proyecto(p)
+                pid = _leer_entero("ID Proyecto: ", nombre_campo="ID de proyecto")
+                proy_sel = next((p for p in proyectos if p.id == pid), None)
+                if proy_sel is None:
+                    print("Aviso: No estás asignado a ese proyecto.")
+                    continue
+                if proy_sel.esta_cerrado:
+                    print("Aviso: Ese proyecto está cerrado y no admite nuevos registros de horas.")
+                    continue
+                rango = f"desde {proy_sel.fecha_inicio}"
+                if proy_sel.fecha_cierre:
+                    rango += f" hasta {proy_sel.fecha_cierre}"
+                fecha_str = _leer_fecha(
+                    f"Fecha AAAA-MM-DD (válida {rango}): ",
+                    nombre_campo="fecha",
+                )
+                horas = _leer_float(
+                    "Horas trabajadas (> 0 y <= 24): ",
+                    minimo=0.01,
+                    maximo=24.0,
+                    nombre_campo="horas",
+                )
+                desc = _leer_texto(
+                    "Descripción de la tarea (opcional): ",
+                    permitir_vacio=True,
+                    max_len=500,
+                    nombre_campo="descripción",
+                ) or ""
                 rid = service.registrar_horas(usuario, pid, fecha_str, horas, desc)
                 print(f"Registro creado con ID {rid} en estado 'pendiente'.")
 
@@ -627,10 +1041,32 @@ def menu_empleado(usuario, service: EcoTechService) -> None:
                     continue
                 for r in rechazados:
                     _imprimir_registro(r, incluir_empleado=False)
-                rid = _leer_entero("ID del registro a corregir: ")
-                horas = _leer_float("Nuevas horas (Enter para mantener): ", permitir_vacio=True)
-                fecha_txt = input("Nueva fecha AAAA-MM-DD (Enter para mantener): ").strip() or None
-                desc_txt = input("Nueva descripción (Enter para mantener): ").strip() or None
+                rid = _leer_entero("ID del registro a corregir: ", nombre_campo="ID de registro")
+                reg_sel = next((r for r in rechazados if r.id_registro == rid), None)
+                if reg_sel is None:
+                    print("Aviso: El ID no corresponde a un registro rechazado propio.")
+                    continue
+                if reg_sel.proyecto.esta_cerrado:
+                    print("Aviso: El proyecto está cerrado y no permite correcciones.")
+                    continue
+                horas = _leer_float(
+                    "Nuevas horas (> 0 y <= 24, Enter para mantener): ",
+                    permitir_vacio=True,
+                    minimo=0.01,
+                    maximo=24.0,
+                    nombre_campo="horas",
+                )
+                fecha_txt = _leer_fecha(
+                    f"Nueva fecha AAAA-MM-DD (desde {reg_sel.proyecto.fecha_inicio}, Enter para mantener): ",
+                    permitir_vacio=True,
+                    nombre_campo="fecha",
+                )
+                desc_txt = _leer_texto(
+                    "Nueva descripción (Enter para mantener): ",
+                    permitir_vacio=True,
+                    max_len=500,
+                    nombre_campo="descripción",
+                )
                 service.corregir_y_reenviar_registro(
                     usuario,
                     rid,
@@ -648,7 +1084,10 @@ def menu_empleado(usuario, service: EcoTechService) -> None:
                     continue
                 for r in eliminables:
                     _imprimir_registro(r, incluir_empleado=False)
-                rid = _leer_entero("ID del registro a eliminar: ")
+                rid = _leer_entero("ID del registro a eliminar: ", nombre_campo="ID de registro")
+                if not any(r.id_registro == rid for r in eliminables):
+                    print("Aviso: Solo puedes eliminar registros propios pendientes o rechazados en proyectos activos.")
+                    continue
                 if _confirmar(f"¿Confirma eliminar el registro ID {rid}?"):
                     if service.eliminar_registro(usuario, rid):
                         print("Registro eliminado correctamente.")
@@ -666,5 +1105,5 @@ def menu_empleado(usuario, service: EcoTechService) -> None:
                 break
             else:
                 print("Opción inválida.")
-        except (ValueError, PermissionError, RuntimeError) as error:
-            print(f"Aviso: {error}")
+        except Exception as error:
+            _manejar_error(error)

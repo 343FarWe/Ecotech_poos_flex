@@ -1,5 +1,6 @@
 # src/dominio/empleado.py
-from datetime import date
+from datetime import date, datetime
+import math
 import re
 from dominio.departamento import Departamento
 from dominio.registro_tiempo import RegistroTiempo
@@ -10,8 +11,14 @@ class Empleado:
     MAX_NOMBRE = 80
     MIN_CORREO = 5
     MAX_CORREO = 150
+    MAX_DIRECCION = 150
+    MAX_TELEFONO = 30
+    MAX_COMPETENCIA = 120
+    MAX_SALARIO = 9_999_999_999.99
     ROLES_VALIDOS = ("admin", "empleado")
     PATRON_CORREO = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    PATRON_TELEFONO = re.compile(r"^[0-9+\-\s()]+$")
+    PATRON_FECHA = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
     def __init__(
         self,
@@ -29,11 +36,11 @@ class Empleado:
         self.id = id
         self.nombre = nombre
         self.correo = correo
-        self.direccion = direccion.strip() if isinstance(direccion, str) else direccion
-        self.telefono = telefono.strip() if isinstance(telefono, str) else telefono
+        self.direccion = direccion
+        self.telefono = telefono
         self.fecha_contrato = fecha_contrato
         self.salario = salario
-        self.competencia = competencia.strip() if isinstance(competencia, str) else competencia
+        self.competencia = competencia
         self.departamento = departamento
         self.rol = rol
         self._proyectos = []
@@ -41,9 +48,26 @@ class Empleado:
         self._contador_registros = 1
 
     @staticmethod
+    def _limpiar_opcional(valor, campo: str, max_len: int):
+        if valor is None:
+            return None
+        if not isinstance(valor, str):
+            raise ValueError(f"El campo '{campo}' debe ser texto.")
+        if any(ord(c) < 32 or ord(c) == 127 for c in valor):
+            raise ValueError(f"El campo '{campo}' contiene caracteres no permitidos.")
+        limpio = valor.strip()
+        if not limpio:
+            return None
+        if len(limpio) > max_len:
+            raise ValueError(f"El campo '{campo}' no puede superar {max_len} caracteres.")
+        return limpio
+
+    @staticmethod
     def validar_nombre(nombre):
         if not isinstance(nombre, str):
             raise ValueError("El nombre debe ser texto.")
+        if any(ord(c) < 32 or ord(c) == 127 for c in nombre):
+            raise ValueError("El nombre contiene caracteres no permitidos.")
         nombre = nombre.strip()
         if not (Empleado.MIN_NOMBRE <= len(nombre) <= Empleado.MAX_NOMBRE):
             raise ValueError(
@@ -55,12 +79,14 @@ class Empleado:
     def validar_correo(correo):
         if not isinstance(correo, str):
             raise ValueError("El correo debe ser texto.")
+        if any(ord(c) < 32 or ord(c) == 127 for c in correo):
+            raise ValueError("El correo contiene caracteres no permitidos.")
         correo = correo.strip().lower()
         if not (Empleado.MIN_CORREO <= len(correo) <= Empleado.MAX_CORREO):
             raise ValueError(
                 f"El correo debe tener entre {Empleado.MIN_CORREO} y {Empleado.MAX_CORREO} caracteres."
             )
-        if not Empleado.PATRON_CORREO.match(correo):
+        if not Empleado.PATRON_CORREO.fullmatch(correo):
             raise ValueError("El formato del correo electrónico no es válido.")
         return correo
 
@@ -81,24 +107,62 @@ class Empleado:
         self._correo = self.validar_correo(valor)
 
     @property
+    def direccion(self):
+        return self._direccion
+
+    @direccion.setter
+    def direccion(self, valor):
+        self._direccion = self._limpiar_opcional(valor, "dirección", self.MAX_DIRECCION)
+
+    @property
+    def telefono(self):
+        return self._telefono
+
+    @telefono.setter
+    def telefono(self, valor):
+        limpio = self._limpiar_opcional(valor, "teléfono", self.MAX_TELEFONO)
+        if limpio is not None and not self.PATRON_TELEFONO.fullmatch(limpio):
+            raise ValueError("El teléfono solo puede contener dígitos, espacios y los símbolos +, -, (, ).")
+        self._telefono = limpio
+
+    @property
+    def competencia(self):
+        return self._competencia
+
+    @competencia.setter
+    def competencia(self, valor):
+        self._competencia = self._limpiar_opcional(valor, "competencia", self.MAX_COMPETENCIA)
+
+    @property
     def fecha_contrato(self):
         return self._fecha_contrato
 
     @fecha_contrato.setter
     def fecha_contrato(self, valor):
-        if valor is None or valor == "":
+        if valor is None:
             self._fecha_contrato = None
+            return
+        if isinstance(valor, bool):
+            raise ValueError("La fecha de contrato debe ser date o texto AAAA-MM-DD.")
+        if isinstance(valor, datetime):
+            self._fecha_contrato = valor.date()
             return
         if isinstance(valor, date):
             self._fecha_contrato = valor
             return
         if isinstance(valor, str):
+            texto = valor.strip()
+            if not texto:
+                self._fecha_contrato = None
+                return
+            if not self.PATRON_FECHA.fullmatch(texto):
+                raise ValueError("La fecha de contrato debe tener formato AAAA-MM-DD.")
             try:
-                self._fecha_contrato = date.fromisoformat(valor.strip())
+                self._fecha_contrato = date.fromisoformat(texto)
                 return
             except ValueError as exc:
-                raise ValueError("La fecha de contrato debe tener formato YYYY-MM-DD.") from exc
-        raise ValueError("La fecha de contrato debe ser date o texto YYYY-MM-DD.")
+                raise ValueError("La fecha de contrato no corresponde a una fecha válida (AAAA-MM-DD).") from exc
+        raise ValueError("La fecha de contrato debe ser date o texto AAAA-MM-DD.")
 
     @property
     def salario(self):
@@ -109,8 +173,16 @@ class Empleado:
         if valor is None:
             self._salario = 0.0
             return
-        if not isinstance(valor, (int, float)) or valor < 0:
-            raise ValueError("El salario debe ser un número mayor o igual a 0.")
+        if (
+            isinstance(valor, bool)
+            or not isinstance(valor, (int, float))
+            or not math.isfinite(valor)
+            or valor < 0
+            or valor > self.MAX_SALARIO
+        ):
+            raise ValueError(
+                f"El salario debe ser un número finito entre 0 y {self.MAX_SALARIO:.2f}."
+            )
         self._salario = float(valor)
 
     @property

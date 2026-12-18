@@ -64,6 +64,7 @@ class EmpleadoDAO:
             depto = Departamento(
                 nombre=fila["depto_nombre"],
                 codigo=fila["depto_codigo"],
+                gerente_id=fila["depto_gerente_id"],
                 id=fila["departamento_id"],
             )
         return Empleado(
@@ -86,7 +87,10 @@ class EmpleadoDAO:
             conexion = abrir_conexion()
             cursor = conexion.cursor()
             cursor.execute(
-                """SELECT e.*, d.nombre AS depto_nombre, d.codigo AS depto_codigo
+                """SELECT e.*,
+                          d.nombre AS depto_nombre,
+                          d.codigo AS depto_codigo,
+                          d.gerente_id AS depto_gerente_id
                    FROM empleado e
                    LEFT JOIN departamento d ON e.departamento_id = d.id
                    ORDER BY e.id"""
@@ -108,7 +112,10 @@ class EmpleadoDAO:
             conexion = abrir_conexion()
             cursor = conexion.cursor()
             cursor.execute(
-                f"""SELECT e.*, d.nombre AS depto_nombre, d.codigo AS depto_codigo
+                f"""SELECT e.*,
+                           d.nombre AS depto_nombre,
+                           d.codigo AS depto_codigo,
+                           d.gerente_id AS depto_gerente_id
                     FROM empleado e
                     LEFT JOIN departamento d ON e.departamento_id = d.id
                     WHERE e.id = {p}""",

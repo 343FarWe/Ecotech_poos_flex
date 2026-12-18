@@ -1,11 +1,16 @@
 # src/dominio/proyecto.py
-from datetime import date
+from datetime import date, datetime
+import re
 
 
 class Proyecto:
     ESTADOS_VALIDOS = ("activo", "cerrado")
     MIN_NOMBRE = 2
     MAX_NOMBRE = 120
+    MAX_DESCRIPCION = 1000
+    MAX_UBICACION = 100
+    MAX_PAIS = 80
+    PATRON_FECHA = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
     def __init__(
         self,
@@ -20,32 +25,56 @@ class Proyecto:
     ):
         self.id = id
         self.nombre = nombre
-        self.descripcion = descripcion.strip() if isinstance(descripcion, str) else ""
+        self.descripcion = descripcion
         self._fecha_inicio = None
         self._fecha_cierre = None
-        self.fecha_inicio = fecha_inicio or date.today()
-        self.ubicacion = ubicacion.strip() if isinstance(ubicacion, str) else ubicacion
-        self.pais = pais.strip() if isinstance(pais, str) else pais
+        self.fecha_inicio = fecha_inicio if fecha_inicio is not None else date.today()
+        self.ubicacion = ubicacion
+        self.pais = pais
         self.estado = estado
         self.fecha_cierre = fecha_cierre
 
     @staticmethod
     def _parsear_fecha(valor, campo="fecha"):
+        if isinstance(valor, bool):
+            raise ValueError(f"La {campo} debe ser un objeto date o texto AAAA-MM-DD.")
+        if isinstance(valor, datetime):
+            return valor.date()
         if isinstance(valor, date):
             return valor
         if isinstance(valor, str):
+            texto = valor.strip()
+            if not Proyecto.PATRON_FECHA.fullmatch(texto):
+                raise ValueError(f"La {campo} debe tener formato AAAA-MM-DD.")
             try:
-                return date.fromisoformat(valor.strip())
+                return date.fromisoformat(texto)
             except ValueError as exc:
                 raise ValueError(
-                    f"La {campo} debe tener formato YYYY-MM-DD."
+                    f"La {campo} no corresponde a una fecha válida (AAAA-MM-DD)."
                 ) from exc
-        raise ValueError(f"La {campo} debe ser un objeto date o texto YYYY-MM-DD.")
+        raise ValueError(f"La {campo} debe ser un objeto date o texto AAAA-MM-DD.")
+
+    @staticmethod
+    def _limpiar_opcional(valor, campo: str, max_len: int):
+        if valor is None:
+            return None
+        if not isinstance(valor, str):
+            raise ValueError(f"El campo '{campo}' debe ser texto.")
+        if any(ord(c) < 32 or ord(c) == 127 for c in valor):
+            raise ValueError(f"El campo '{campo}' contiene caracteres no permitidos.")
+        limpio = valor.strip()
+        if not limpio:
+            return None
+        if len(limpio) > max_len:
+            raise ValueError(f"El campo '{campo}' no puede superar {max_len} caracteres.")
+        return limpio
 
     @staticmethod
     def validar_nombre(nombre):
         if not isinstance(nombre, str):
             raise ValueError("El nombre del proyecto debe ser texto.")
+        if any(ord(c) < 32 or ord(c) == 127 for c in nombre):
+            raise ValueError("El nombre del proyecto contiene caracteres no permitidos.")
         nombre = nombre.strip()
         if not (Proyecto.MIN_NOMBRE <= len(nombre) <= Proyecto.MAX_NOMBRE):
             raise ValueError(
@@ -60,6 +89,40 @@ class Proyecto:
     @nombre.setter
     def nombre(self, valor):
         self._nombre = self.validar_nombre(valor)
+
+    @property
+    def descripcion(self):
+        return self._descripcion
+
+    @descripcion.setter
+    def descripcion(self, valor):
+        if valor is None:
+            self._descripcion = ""
+            return
+        if not isinstance(valor, str):
+            raise ValueError("La descripción del proyecto debe ser texto.")
+        if "\x00" in valor:
+            raise ValueError("La descripción contiene caracteres no permitidos.")
+        limpio = valor.strip()
+        if len(limpio) > self.MAX_DESCRIPCION:
+            raise ValueError(f"La descripción no puede superar {self.MAX_DESCRIPCION} caracteres.")
+        self._descripcion = limpio
+
+    @property
+    def ubicacion(self):
+        return self._ubicacion
+
+    @ubicacion.setter
+    def ubicacion(self, valor):
+        self._ubicacion = self._limpiar_opcional(valor, "ubicación", self.MAX_UBICACION)
+
+    @property
+    def pais(self):
+        return self._pais
+
+    @pais.setter
+    def pais(self, valor):
+        self._pais = self._limpiar_opcional(valor, "país", self.MAX_PAIS)
 
     @property
     def fecha_inicio(self):
@@ -78,7 +141,7 @@ class Proyecto:
 
     @fecha_cierre.setter
     def fecha_cierre(self, valor):
-        if valor is None or valor == "":
+        if valor is None or (isinstance(valor, str) and not valor.strip()):
             self._fecha_cierre = None
             return
         fecha_ok = self._parsear_fecha(valor, "fecha de cierre")
@@ -115,7 +178,7 @@ class Proyecto:
 
     def validar_abierto(self):
         if self.esta_cerrado:
-            raise ValueError("El proyecto está cerrado y no admite cambios en registros de horas.")
+            raise ValueError("El proyecto está cerrado y no admite cambios ni modificaciones.")
 
     def cerrar(self, registros_proyecto, usuario_rol, fecha_cierre=None):
         """Solo el admin puede cerrar un proyecto, y solo si no hay registros pendientes."""
@@ -130,7 +193,7 @@ class Proyecto:
                 "No se puede cerrar el proyecto porque existen registros de horas pendientes de revisión."
             )
 
-        self.fecha_cierre = fecha_cierre or date.today()
+        self.fecha_cierre = fecha_cierre if fecha_cierre is not None else date.today()
         self._estado = "cerrado"
 
     def calcular_resumen_horas(self, registros_proyecto):

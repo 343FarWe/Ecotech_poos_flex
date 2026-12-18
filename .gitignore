@@ -218,3 +218,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+# --- EcoTech Solutions: BD local, secretos y archivos de SO ---
+.env.*
+!.env.example
+*.db
+*.sqlite
+*.sqlite3
+ecotech.db
+desktop.ini
+Thumbs.db
+.DS_Store
