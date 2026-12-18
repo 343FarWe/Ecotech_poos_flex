@@ -18,10 +18,12 @@ class DepartamentoDAO:
             conexion.commit()
             departamento.id = cursor.lastrowid
             return departamento.id
-        except Exception:
+        except Exception as exc:
             if conexion:
                 conexion.rollback()
-            raise RuntimeError("No se pudo guardar el departamento (verifique que nombre/código no estén duplicados).")
+            raise RuntimeError(
+                "No se pudo guardar el departamento (verifique que nombre/código no estén duplicados)."
+            ) from exc
         finally:
             if cursor:
                 cursor.close()
@@ -34,9 +36,14 @@ class DepartamentoDAO:
         try:
             conexion = abrir_conexion()
             cursor = conexion.cursor()
-            cursor.execute("SELECT id, nombre, codigo FROM departamento ORDER BY nombre")
+            cursor.execute("SELECT id, nombre, codigo FROM departamento ORDER BY id")
             filas = cursor.fetchall()
-            return [Departamento(id=f[0], nombre=f[1], codigo=f[2]) for f in filas]
+            return [
+                Departamento(nombre=f["nombre"], codigo=f["codigo"], id=f["id"])
+                for f in filas
+            ]
+        except Exception as exc:
+            raise RuntimeError("Error al listar departamentos.") from exc
         finally:
             if cursor:
                 cursor.close()
@@ -55,7 +62,36 @@ class DepartamentoDAO:
                 (departamento_id,),
             )
             f = cursor.fetchone()
-            return Departamento(id=f[0], nombre=f[1], codigo=f[2]) if f else None
+            if not f:
+                return None
+            return Departamento(nombre=f["nombre"], codigo=f["codigo"], id=f["id"])
+        except Exception as exc:
+            raise RuntimeError("Error al buscar departamento.") from exc
+        finally:
+            if cursor:
+                cursor.close()
+            if conexion:
+                conexion.close()
+
+    def actualizar(self, departamento: Departamento) -> bool:
+        conexion = None
+        cursor = None
+        p = obtener_placeholder()
+        try:
+            conexion = abrir_conexion()
+            cursor = conexion.cursor()
+            cursor.execute(
+                f"UPDATE departamento SET nombre = {p}, codigo = {p} WHERE id = {p}",
+                (departamento.nombre, departamento.codigo, departamento.id),
+            )
+            conexion.commit()
+            return cursor.rowcount > 0
+        except Exception as exc:
+            if conexion:
+                conexion.rollback()
+            raise RuntimeError(
+                "No se pudo actualizar el departamento (verifique que nombre/código no estén duplicados)."
+            ) from exc
         finally:
             if cursor:
                 cursor.close()
@@ -72,10 +108,12 @@ class DepartamentoDAO:
             cursor.execute(f"DELETE FROM departamento WHERE id = {p}", (departamento_id,))
             conexion.commit()
             return cursor.rowcount > 0
-        except Exception:
+        except Exception as exc:
             if conexion:
                 conexion.rollback()
-            raise RuntimeError("No se pudo eliminar el departamento.")
+            raise RuntimeError(
+                "No se pudo eliminar el departamento (puede tener empleados asociados)."
+            ) from exc
         finally:
             if cursor:
                 cursor.close()

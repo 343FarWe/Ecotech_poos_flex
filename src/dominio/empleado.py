@@ -1,6 +1,7 @@
 # src/dominio/empleado.py
 from datetime import date
 import re
+from dominio.departamento import Departamento
 from dominio.registro_tiempo import RegistroTiempo
 
 
@@ -38,8 +39,6 @@ class Empleado:
         self._proyectos = []
         self._registros_tiempo = []
         self._contador_registros = 1
-
-    # --- Validaciones y propiedades (Encapsulamiento) ---
 
     @staticmethod
     def validar_nombre(nombre):
@@ -82,6 +81,26 @@ class Empleado:
         self._correo = self.validar_correo(valor)
 
     @property
+    def fecha_contrato(self):
+        return self._fecha_contrato
+
+    @fecha_contrato.setter
+    def fecha_contrato(self, valor):
+        if valor is None or valor == "":
+            self._fecha_contrato = None
+            return
+        if isinstance(valor, date):
+            self._fecha_contrato = valor
+            return
+        if isinstance(valor, str):
+            try:
+                self._fecha_contrato = date.fromisoformat(valor.strip())
+                return
+            except ValueError as exc:
+                raise ValueError("La fecha de contrato debe tener formato YYYY-MM-DD.") from exc
+        raise ValueError("La fecha de contrato debe ser date o texto YYYY-MM-DD.")
+
+    @property
     def salario(self):
         return self._salario
 
@@ -93,6 +112,16 @@ class Empleado:
         if not isinstance(valor, (int, float)) or valor < 0:
             raise ValueError("El salario debe ser un número mayor o igual a 0.")
         self._salario = float(valor)
+
+    @property
+    def departamento(self):
+        return self._departamento
+
+    @departamento.setter
+    def departamento(self, valor):
+        if valor is not None and not isinstance(valor, Departamento):
+            raise ValueError("El departamento debe ser una instancia de Departamento o None.")
+        self._departamento = valor
 
     @property
     def rol(self):
@@ -149,17 +178,13 @@ class Empleado:
             fecha=fecha,
             horas=horas,
             descripcion=descripcion,
-            estado="pendiente",  # Todo nuevo registro inicia en 'pendiente'
+            estado="pendiente",
         )
         self._contador_registros += 1
         self._registros_tiempo.append(registro)
         return registro
 
     def editar_tiempo(self, id_registro, horas=None, fecha=None, descripcion=None):
-        """
-        Permite corregir un registro propio rechazado si el proyecto está activo.
-        Bloquea la edición de registros aprobados o de proyectos cerrados.
-        """
         for registro in self._registros_tiempo:
             if registro.id_registro == id_registro:
                 registro.corregir_y_reenviar(
@@ -181,7 +206,7 @@ class Empleado:
             resultados = [r for r in resultados if r.estado == estado_limpio]
         return list(resultados)
 
-    # --- Acciones restringidas por rol (Control de acceso) ---
+    # --- Acciones restringidas por rol ---
 
     def modificar_datos_otro_empleado(self, otro_empleado, **cambios):
         if self.rol != "admin":

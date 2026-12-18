@@ -3,9 +3,11 @@ import os
 import sqlite3
 from pathlib import Path
 
+RAIZ = Path(__file__).resolve().parent.parent.parent
+
 try:
     from dotenv import load_dotenv
-    load_dotenv()
+    load_dotenv(RAIZ / ".env")
 except ImportError:
     pass
 
@@ -25,31 +27,31 @@ def abrir_conexion():
     motor = obtener_motor()
 
     if motor == "sqlite":
-        ruta_bd = os.getenv("SQLITE_PATH", "ecotech.db")
-        # Asegura que la ruta sea relativa a la raíz del proyecto si no es absoluta
-        if not os.path.isabs(ruta_bd):
-            raiz = Path(__file__).resolve().parent.parent.parent
-            ruta_bd = str(raiz / ruta_bd)
-        conexion = sqlite3.connect(ruta_bd)
+        ruta_bd = os.getenv("SQLITE_PATH") or os.getenv("DB_NAME", "ecotech.db")
+        ruta = Path(ruta_bd)
+        if not ruta.is_absolute():
+            ruta = RAIZ / ruta
+        conexion = sqlite3.connect(str(ruta))
         conexion.row_factory = sqlite3.Row
         conexion.execute("PRAGMA foreign_keys = ON;")
         return conexion
 
     if motor == "mysql":
         try:
-            import mysql.connector
+            import pymysql
         except ImportError as exc:
             raise ImportError(
-                "Falta la librería 'mysql-connector-python'. Instálala con pip."
+                "Falta la librería 'PyMySQL'. Instálala con: pip install PyMySQL"
             ) from exc
 
-        conexion = mysql.connector.connect(
+        return pymysql.connect(
             host=os.getenv("DB_HOST", "localhost"),
             port=int(os.getenv("DB_PORT", "3306")),
             user=os.getenv("DB_USER", "root"),
             password=os.getenv("DB_PASSWORD", ""),
             database=os.getenv("DB_NAME", "ecotech"),
+            charset="utf8mb4",
+            cursorclass=pymysql.cursors.DictCursor,
         )
-        return conexion
 
     raise ValueError(f"Motor de base de datos no soportado: {motor}")

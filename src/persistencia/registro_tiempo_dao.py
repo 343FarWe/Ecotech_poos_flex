@@ -18,7 +18,16 @@ class RegistroTiempoDAO:
         conexion = None
         cursor = None
         p = obtener_placeholder()
-        fecha_str = registro.fecha.isoformat() if isinstance(registro.fecha, date) else registro.fecha
+        fecha_str = (
+            registro.fecha.isoformat()
+            if isinstance(registro.fecha, date)
+            else registro.fecha
+        )
+        fecha_rev = (
+            registro.fecha_revision.isoformat()
+            if isinstance(registro.fecha_revision, date)
+            else registro.fecha_revision
+        )
         try:
             conexion = abrir_conexion()
             cursor = conexion.cursor()
@@ -35,16 +44,16 @@ class RegistroTiempoDAO:
                     registro.estado,
                     registro.motivo_rechazo,
                     registro.revisado_por,
-                    None,
+                    fecha_rev,
                 ),
             )
             conexion.commit()
             registro.id_registro = cursor.lastrowid
             return registro.id_registro
-        except Exception:
+        except Exception as exc:
             if conexion:
                 conexion.rollback()
-            raise RuntimeError("No se pudo guardar el registro de tiempo.")
+            raise RuntimeError("No se pudo guardar el registro de horas.") from exc
         finally:
             if cursor:
                 cursor.close()
@@ -53,47 +62,69 @@ class RegistroTiempoDAO:
 
     def _mapear_fila(self, f) -> RegistroTiempo:
         proyecto = Proyecto(
-            id=f[2],
-            nombre=f[10],
-            estado=f[11],
+            id=f["proyecto_id"],
+            nombre=f["proyecto_nombre"],
+            descripcion=f["proyecto_descripcion"] or "",
+            fecha_inicio=_a_date(f["proyecto_fecha_inicio"]),
+            estado=f["proyecto_estado"],
+            fecha_cierre=_a_date(f["proyecto_fecha_cierre"]),
         )
         return RegistroTiempo(
-            id_registro=f[0],
-            empleado_id=f[1],
-            empleado_nombre=f[9],
+            id_registro=f["id"],
             proyecto=proyecto,
-            fecha=_a_date(f[3]),
-            horas=float(f[4]),
-            descripcion=f[5] or "",
-            estado=f[6],
-            motivo_rechazo=f[7],
-            revisado_por=f[8],
-            fecha_revision=_a_date(f[12]),
+            empleado_id=f["empleado_id"],
+            empleado_nombre=f["empleado_nombre"],
+            fecha=_a_date(f["fecha"]),
+            horas=float(f["horas"]),
+            descripcion=f["descripcion"] or "",
+            estado=f["estado"],
+            motivo_rechazo=f["motivo_rechazo"],
+            revisado_por=f["revisado_por"],
+            fecha_revision=_a_date(f["fecha_revision"]),
         )
 
     def _sql_base(self) -> str:
         return """
-            SELECT r.id, r.empleado_id, r.proyecto_id, r.fecha, r.horas, r.descripcion,
-                   r.estado, r.motivo_rechazo, r.revisado_por,
+            SELECT r.*,
                    e.nombre AS empleado_nombre,
                    p.nombre AS proyecto_nombre,
+                   p.descripcion AS proyecto_descripcion,
+                   p.fecha_inicio AS proyecto_fecha_inicio,
                    p.estado AS proyecto_estado,
-                   r.fecha_revision
+                   p.fecha_cierre AS proyecto_fecha_cierre
             FROM registro_tiempo r
-            INNER JOIN empleado e ON r.empleado_id = e.id
-            INNER JOIN proyecto p ON r.proyecto_id = p.id
+            INNER JOIN empleado e ON e.id = r.empleado_id
+            INNER JOIN proyecto p ON p.id = r.proyecto_id
         """
 
-    def obtener_por_id(self, id_registro: int) -> RegistroTiempo | None:
+    def obtener_por_id(self, registro_id: int) -> RegistroTiempo | None:
         conexion = None
         cursor = None
         p = obtener_placeholder()
         try:
             conexion = abrir_conexion()
             cursor = conexion.cursor()
-            cursor.execute(f"{self._sql_base()} WHERE r.id = {p}", (id_registro,))
+            cursor.execute(f"{self._sql_base()} WHERE r.id = {p}", (registro_id,))
             f = cursor.fetchone()
             return self._mapear_fila(f) if f else None
+        except Exception as exc:
+            raise RuntimeError("Error al buscar registro de tiempo.") from exc
+        finally:
+            if cursor:
+                cursor.close()
+            if conexion:
+                conexion.close()
+
+    def listar_todos(self) -> list[RegistroTiempo]:
+        conexion = None
+        cursor = None
+        try:
+            conexion = abrir_conexion()
+            cursor = conexion.cursor()
+            cursor.execute(f"{self._sql_base()} ORDER BY r.fecha DESC, r.id DESC")
+            return [self._mapear_fila(f) for f in cursor.fetchall()]
+        except Exception as exc:
+            raise RuntimeError("Error al listar registros de tiempo.") from exc
         finally:
             if cursor:
                 cursor.close()
@@ -112,6 +143,8 @@ class RegistroTiempoDAO:
                 (empleado_id,),
             )
             return [self._mapear_fila(f) for f in cursor.fetchall()]
+        except Exception as exc:
+            raise RuntimeError("Error al listar registros del empleado.") from exc
         finally:
             if cursor:
                 cursor.close()
@@ -130,6 +163,8 @@ class RegistroTiempoDAO:
                 (proyecto_id,),
             )
             return [self._mapear_fila(f) for f in cursor.fetchall()]
+        except Exception as exc:
+            raise RuntimeError("Error al listar registros del proyecto.") from exc
         finally:
             if cursor:
                 cursor.close()
@@ -139,15 +174,15 @@ class RegistroTiempoDAO:
     def listar_pendientes(self) -> list[RegistroTiempo]:
         conexion = None
         cursor = None
-        p = obtener_placeholder()
         try:
             conexion = abrir_conexion()
             cursor = conexion.cursor()
             cursor.execute(
-                f"{self._sql_base()} WHERE r.estado = {p} AND p.estado = {p} ORDER BY r.fecha ASC",
-                ("pendiente", "activo"),
+                f"{self._sql_base()} WHERE r.estado = 'pendiente' ORDER BY r.fecha ASC, r.id ASC"
             )
             return [self._mapear_fila(f) for f in cursor.fetchall()]
+        except Exception as exc:
+            raise RuntimeError("Error al listar registros pendientes.") from exc
         finally:
             if cursor:
                 cursor.close()
@@ -155,19 +190,26 @@ class RegistroTiempoDAO:
                 conexion.close()
 
     def actualizar(self, registro: RegistroTiempo) -> bool:
-        """Actualiza horas, fecha, descripción, estado, motivo y decisión de revisión."""
         conexion = None
         cursor = None
         p = obtener_placeholder()
-        fecha_str = registro.fecha.isoformat() if isinstance(registro.fecha, date) else registro.fecha
-        fecha_rev = registro.fecha_revision.isoformat() if isinstance(registro.fecha_revision, date) else registro.fecha_revision
+        fecha_str = (
+            registro.fecha.isoformat()
+            if isinstance(registro.fecha, date)
+            else registro.fecha
+        )
+        fecha_rev = (
+            registro.fecha_revision.isoformat()
+            if isinstance(registro.fecha_revision, date)
+            else registro.fecha_revision
+        )
         try:
             conexion = abrir_conexion()
             cursor = conexion.cursor()
             cursor.execute(
                 f"""UPDATE registro_tiempo
-                    SET fecha = {p}, horas = {p}, descripcion = {p},
-                        estado = {p}, motivo_rechazo = {p}, revisado_por = {p}, fecha_revision = {p}
+                    SET fecha = {p}, horas = {p}, descripcion = {p}, estado = {p},
+                        motivo_rechazo = {p}, revisado_por = {p}, fecha_revision = {p}
                     WHERE id = {p}""",
                 (
                     fecha_str,
@@ -182,10 +224,30 @@ class RegistroTiempoDAO:
             )
             conexion.commit()
             return cursor.rowcount > 0
-        except Exception:
+        except Exception as exc:
             if conexion:
                 conexion.rollback()
-            raise RuntimeError("No se pudo actualizar el registro de tiempo.")
+            raise RuntimeError("No se pudo actualizar el registro de tiempo.") from exc
+        finally:
+            if cursor:
+                cursor.close()
+            if conexion:
+                conexion.close()
+
+    def eliminar(self, registro_id: int) -> bool:
+        conexion = None
+        cursor = None
+        p = obtener_placeholder()
+        try:
+            conexion = abrir_conexion()
+            cursor = conexion.cursor()
+            cursor.execute(f"DELETE FROM registro_tiempo WHERE id = {p}", (registro_id,))
+            conexion.commit()
+            return cursor.rowcount > 0
+        except Exception as exc:
+            if conexion:
+                conexion.rollback()
+            raise RuntimeError("No se pudo eliminar el registro de tiempo.") from exc
         finally:
             if cursor:
                 cursor.close()

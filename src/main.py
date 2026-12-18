@@ -13,26 +13,32 @@ from presentacion.menus import solicitar_login, menu_admin, menu_empleado
 
 
 def main():
-    crear_tablas()
+    if not crear_tablas():
+        print("No se pudo iniciar la aplicación por un error en la base de datos.")
+        return
+
     cargar_datos_prueba()
 
     auth_service = AuthService()
     ecotech_service = EcoTechService()
 
-    while True:
-        try:
-            usuario = solicitar_login(auth_service)
-            if usuario.es_admin():
-                menu_admin(usuario, ecotech_service)
-            else:
-                menu_empleado(usuario, ecotech_service)
-        except (ValueError, PermissionError) as error:
-            print(f"\nError de acceso: {error}")
+    try:
+        while True:
+            try:
+                usuario = solicitar_login(auth_service)
+                if usuario.es_admin():
+                    menu_admin(usuario, ecotech_service)
+                else:
+                    menu_empleado(usuario, ecotech_service)
+            except (ValueError, PermissionError, RuntimeError) as error:
+                print(f"\nError de acceso: {error}")
 
-        continuar = input("\n¿Desea iniciar sesión con otro usuario? (s/n): ").strip().lower()
-        if continuar != "s":
-            print("Saliendo del sistema EcoTech Solutions. ¡Hasta pronto!")
-            break
+            continuar = input("\n¿Desea iniciar sesión con otro usuario? (s/n): ").strip().lower()
+            if continuar != "s":
+                print("Saliendo del sistema EcoTech Solutions. ¡Hasta pronto!")
+                break
+    except (KeyboardInterrupt, EOFError):
+        print("\n\nEjecución finalizada por el usuario. ¡Hasta pronto!")
 
 
 if __name__ == "__main__":

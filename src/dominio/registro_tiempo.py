@@ -27,7 +27,6 @@ class RegistroTiempo:
         self.horas = horas
         self.descripcion = descripcion.strip() if isinstance(descripcion, str) else ""
 
-        # Reglas iniciales de estado (Unidad 4)
         estado_norm = estado.strip().lower() if isinstance(estado, str) else "pendiente"
         if estado_norm not in self.ESTADOS_VALIDOS:
             raise ValueError(f"Estado inválido. Permitidos: {', '.join(self.ESTADOS_VALIDOS)}.")
@@ -36,15 +35,44 @@ class RegistroTiempo:
         self.revisado_por = revisado_por
         self.fecha_revision = fecha_revision
 
+    @staticmethod
+    def _parsear_fecha(valor):
+        if isinstance(valor, date):
+            return valor
+        if isinstance(valor, str):
+            try:
+                return date.fromisoformat(valor.strip())
+            except ValueError as exc:
+                raise ValueError("La fecha debe tener formato YYYY-MM-DD.") from exc
+        raise ValueError("La fecha debe ser un objeto datetime.date o texto YYYY-MM-DD.")
+
     @property
     def fecha(self):
         return self._fecha
 
     @fecha.setter
     def fecha(self, valor):
-        if not isinstance(valor, date):
-            raise ValueError("La fecha debe ser un objeto datetime.date.")
-        self._fecha = valor
+        fecha_ok = self._parsear_fecha(valor)
+
+        # Validación de coherencia con las fechas del proyecto
+        if self.proyecto is not None:
+            fecha_inicio = getattr(self.proyecto, "fecha_inicio", None)
+            if isinstance(fecha_inicio, str):
+                fecha_inicio = date.fromisoformat(fecha_inicio)
+            if isinstance(fecha_inicio, date) and fecha_ok < fecha_inicio:
+                raise ValueError(
+                    f"La fecha del registro ({fecha_ok}) no puede ser anterior al inicio del proyecto ({fecha_inicio})."
+                )
+
+            fecha_cierre = getattr(self.proyecto, "fecha_cierre", None)
+            if isinstance(fecha_cierre, str):
+                fecha_cierre = date.fromisoformat(fecha_cierre)
+            if isinstance(fecha_cierre, date) and fecha_ok > fecha_cierre:
+                raise ValueError(
+                    f"La fecha del registro ({fecha_ok}) no puede ser posterior al cierre del proyecto ({fecha_cierre})."
+                )
+
+        self._fecha = fecha_ok
 
     @property
     def horas(self):

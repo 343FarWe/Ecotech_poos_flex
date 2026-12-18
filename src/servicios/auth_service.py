@@ -8,12 +8,16 @@ class AuthService:
         self.usuario_dao = UsuarioDAO()
 
     def iniciar_sesion(self, username: str, password: str) -> Usuario:
-        if not username or not username.strip():
+        if not isinstance(username, str) or not username.strip():
             raise ValueError("El nombre de usuario no puede estar vacío.")
-        if not password:
+        if not isinstance(password, str) or not password:
             raise ValueError("La contraseña no puede estar vacía.")
 
-        usuario = self.usuario_dao.obtener_por_username(username)
+        try:
+            usuario = self.usuario_dao.obtener_por_username(username)
+        except RuntimeError as exc:
+            raise RuntimeError("No fue posible validar las credenciales en la base de datos.") from exc
+
         if usuario is None or not usuario.verificar_password(password):
             raise PermissionError("Credenciales inválidas o usuario inactivo.")
 

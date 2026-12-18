@@ -141,10 +141,9 @@ class Usuario:
 
     def __str__(self):
         estado = "activo" if self.activo else "inactivo"
-        return f"{self.username} ({self.rol} - {estado})"
+        return f"[{self.id}] {self.username} ({self.rol} - {estado})"
 
     def __repr__(self):
-        # Nunca exponer password_hash en logs o representaciones
         return (
             f"Usuario(id={self.id!r}, username={self.username!r}, "
             f"rol={self.rol!r}, empleado_id={self.empleado_id!r}, activo={self.activo!r})"

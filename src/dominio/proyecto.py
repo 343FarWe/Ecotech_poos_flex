@@ -21,11 +21,26 @@ class Proyecto:
         self.id = id
         self.nombre = nombre
         self.descripcion = descripcion.strip() if isinstance(descripcion, str) else ""
+        self._fecha_inicio = None
+        self._fecha_cierre = None
         self.fecha_inicio = fecha_inicio or date.today()
-        self.ubicacion = ubicacion
-        self.pais = pais
+        self.ubicacion = ubicacion.strip() if isinstance(ubicacion, str) else ubicacion
+        self.pais = pais.strip() if isinstance(pais, str) else pais
         self.estado = estado
         self.fecha_cierre = fecha_cierre
+
+    @staticmethod
+    def _parsear_fecha(valor, campo="fecha"):
+        if isinstance(valor, date):
+            return valor
+        if isinstance(valor, str):
+            try:
+                return date.fromisoformat(valor.strip())
+            except ValueError as exc:
+                raise ValueError(
+                    f"La {campo} debe tener formato YYYY-MM-DD."
+                ) from exc
+        raise ValueError(f"La {campo} debe ser un objeto date o texto YYYY-MM-DD.")
 
     @staticmethod
     def validar_nombre(nombre):
@@ -45,6 +60,31 @@ class Proyecto:
     @nombre.setter
     def nombre(self, valor):
         self._nombre = self.validar_nombre(valor)
+
+    @property
+    def fecha_inicio(self):
+        return self._fecha_inicio
+
+    @fecha_inicio.setter
+    def fecha_inicio(self, valor):
+        fecha_ok = self._parsear_fecha(valor, "fecha de inicio")
+        if self._fecha_cierre is not None and fecha_ok > self._fecha_cierre:
+            raise ValueError("La fecha de inicio no puede ser posterior a la fecha de cierre.")
+        self._fecha_inicio = fecha_ok
+
+    @property
+    def fecha_cierre(self):
+        return self._fecha_cierre
+
+    @fecha_cierre.setter
+    def fecha_cierre(self, valor):
+        if valor is None or valor == "":
+            self._fecha_cierre = None
+            return
+        fecha_ok = self._parsear_fecha(valor, "fecha de cierre")
+        if self._fecha_inicio is not None and fecha_ok < self._fecha_inicio:
+            raise ValueError("La fecha de cierre no puede ser anterior a la fecha de inicio del proyecto.")
+        self._fecha_cierre = fecha_ok
 
     @property
     def estado(self):
@@ -90,8 +130,8 @@ class Proyecto:
                 "No se puede cerrar el proyecto porque existen registros de horas pendientes de revisión."
             )
 
-        self._estado = "cerrado"
         self.fecha_cierre = fecha_cierre or date.today()
+        self._estado = "cerrado"
 
     def calcular_resumen_horas(self, registros_proyecto):
         """
@@ -103,7 +143,11 @@ class Proyecto:
 
         for registro in registros_proyecto:
             if registro.estado == "aprobado":
-                clave = registro.empleado_nombre if getattr(registro, "empleado_nombre", None) else f"Empleado #{registro.empleado_id}"
+                clave = (
+                    registro.empleado_nombre
+                    if getattr(registro, "empleado_nombre", None)
+                    else f"Empleado #{registro.empleado_id}"
+                )
                 por_empleado[clave] = por_empleado.get(clave, 0.0) + float(registro.horas)
                 total += float(registro.horas)
 
@@ -116,7 +160,7 @@ class Proyecto:
         }
 
     def __str__(self):
-        return f"{self.nombre} ({self.estado})"
+        return f"[{self.id}] {self.nombre} ({self.estado}) - Inicio: {self.fecha_inicio}"
 
     def __repr__(self):
         return f"Proyecto(id={self.id!r}, nombre={self.nombre!r}, estado={self.estado!r})"

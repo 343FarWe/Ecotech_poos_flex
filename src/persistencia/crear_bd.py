@@ -198,8 +198,9 @@ def cargar_datos_prueba() -> None:
         conexion = abrir_conexion()
         cursor = conexion.cursor()
 
-        cursor.execute("SELECT COUNT(*) FROM usuario")
-        if cursor.fetchone()[0] > 0:
+        cursor.execute("SELECT COUNT(*) AS total FROM usuario")
+        fila_total = cursor.fetchone()
+        if fila_total["total"] > 0:
             return  # Ya existen datos
 
         # 1. Departamento

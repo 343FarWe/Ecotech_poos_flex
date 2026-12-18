@@ -19,7 +19,11 @@ class EmpleadoDAO:
         cursor = None
         p = obtener_placeholder()
         depto_id = empleado.departamento.id if empleado.departamento else None
-        fecha_str = empleado.fecha_contrato.isoformat() if isinstance(empleado.fecha_contrato, date) else empleado.fecha_contrato
+        fecha_str = (
+            empleado.fecha_contrato.isoformat()
+            if isinstance(empleado.fecha_contrato, date)
+            else empleado.fecha_contrato
+        )
         try:
             conexion = abrir_conexion()
             cursor = conexion.cursor()
@@ -42,29 +46,37 @@ class EmpleadoDAO:
             conexion.commit()
             empleado.id = cursor.lastrowid
             return empleado.id
-        except Exception:
+        except Exception as exc:
             if conexion:
                 conexion.rollback()
-            raise RuntimeError("No se pudo registrar el empleado (verifique que el correo no esté duplicado).")
+            raise RuntimeError(
+                "No se pudo crear el empleado (verifique que el correo no esté duplicado)."
+            ) from exc
         finally:
             if cursor:
                 cursor.close()
             if conexion:
                 conexion.close()
 
-    def _mapear_fila(self, f) -> Empleado:
-        depto = Departamento(id=f[8], nombre=f[10], codigo=f[11]) if f[8] is not None else None
+    def _mapear_fila(self, fila) -> Empleado:
+        depto = None
+        if fila["departamento_id"] is not None:
+            depto = Departamento(
+                nombre=fila["depto_nombre"],
+                codigo=fila["depto_codigo"],
+                id=fila["departamento_id"],
+            )
         return Empleado(
-            id=f[0],
-            nombre=f[1],
-            correo=f[2],
-            direccion=f[3],
-            telefono=f[4],
-            fecha_contrato=_a_date(f[5]),
-            salario=float(f[6]) if f[6] is not None else 0.0,
-            competencia=f[7],
+            id=fila["id"],
+            nombre=fila["nombre"],
+            correo=fila["correo"],
+            direccion=fila["direccion"],
+            telefono=fila["telefono"],
+            fecha_contrato=_a_date(fila["fecha_contrato"]),
+            salario=float(fila["salario"]),
+            competencia=fila["competencia"],
             departamento=depto,
-            rol=f[9],
+            rol=fila["rol"],
         )
 
     def listar_todos(self) -> list[Empleado]:
@@ -74,14 +86,14 @@ class EmpleadoDAO:
             conexion = abrir_conexion()
             cursor = conexion.cursor()
             cursor.execute(
-                """SELECT e.id, e.nombre, e.correo, e.direccion, e.telefono, e.fecha_contrato,
-                          e.salario, e.competencia, e.departamento_id, e.rol,
-                          d.nombre, d.codigo
+                """SELECT e.*, d.nombre AS depto_nombre, d.codigo AS depto_codigo
                    FROM empleado e
                    LEFT JOIN departamento d ON e.departamento_id = d.id
-                   ORDER BY e.nombre"""
+                   ORDER BY e.id"""
             )
             return [self._mapear_fila(f) for f in cursor.fetchall()]
+        except Exception as exc:
+            raise RuntimeError("Error al listar empleados.") from exc
         finally:
             if cursor:
                 cursor.close()
@@ -96,16 +108,82 @@ class EmpleadoDAO:
             conexion = abrir_conexion()
             cursor = conexion.cursor()
             cursor.execute(
-                f"""SELECT e.id, e.nombre, e.correo, e.direccion, e.telefono, e.fecha_contrato,
-                           e.salario, e.competencia, e.departamento_id, e.rol,
-                           d.nombre, d.codigo
+                f"""SELECT e.*, d.nombre AS depto_nombre, d.codigo AS depto_codigo
                     FROM empleado e
                     LEFT JOIN departamento d ON e.departamento_id = d.id
                     WHERE e.id = {p}""",
                 (empleado_id,),
             )
-            f = cursor.fetchone()
-            return self._mapear_fila(f) if f else None
+            fila = cursor.fetchone()
+            return self._mapear_fila(fila) if fila else None
+        except Exception as exc:
+            raise RuntimeError("Error al buscar empleado.") from exc
+        finally:
+            if cursor:
+                cursor.close()
+            if conexion:
+                conexion.close()
+
+    def actualizar(self, empleado: Empleado) -> bool:
+        conexion = None
+        cursor = None
+        p = obtener_placeholder()
+        depto_id = empleado.departamento.id if empleado.departamento else None
+        fecha_str = (
+            empleado.fecha_contrato.isoformat()
+            if isinstance(empleado.fecha_contrato, date)
+            else empleado.fecha_contrato
+        )
+        try:
+            conexion = abrir_conexion()
+            cursor = conexion.cursor()
+            cursor.execute(
+                f"""UPDATE empleado
+                    SET nombre = {p}, correo = {p}, direccion = {p}, telefono = {p},
+                        fecha_contrato = {p}, salario = {p}, competencia = {p},
+                        departamento_id = {p}, rol = {p}
+                    WHERE id = {p}""",
+                (
+                    empleado.nombre,
+                    empleado.correo,
+                    empleado.direccion,
+                    empleado.telefono,
+                    fecha_str,
+                    empleado.salario,
+                    empleado.competencia,
+                    depto_id,
+                    empleado.rol,
+                    empleado.id,
+                ),
+            )
+            conexion.commit()
+            return cursor.rowcount > 0
+        except Exception as exc:
+            if conexion:
+                conexion.rollback()
+            raise RuntimeError("No se pudo actualizar el empleado.") from exc
+        finally:
+            if cursor:
+                cursor.close()
+            if conexion:
+                conexion.close()
+
+    def eliminar(self, empleado_id: int) -> bool:
+        conexion = None
+        cursor = None
+        p = obtener_placeholder()
+        try:
+            conexion = abrir_conexion()
+            cursor = conexion.cursor()
+            cursor.execute(f"DELETE FROM empleado WHERE id = {p}", (empleado_id,))
+            conexion.commit()
+            return cursor.rowcount > 0
+        except Exception as exc:
+            if conexion:
+                conexion.rollback()
+            raise RuntimeError(
+                "No se pudo eliminar el empleado (puede tener usuario o registros asociados)."
+            ) from exc
         finally:
             if cursor:
                 cursor.close()
@@ -120,14 +198,20 @@ class EmpleadoDAO:
             conexion = abrir_conexion()
             cursor = conexion.cursor()
             cursor.execute(
+                f"SELECT 1 FROM empleado_proyecto WHERE empleado_id = {p} AND proyecto_id = {p}",
+                (empleado_id, proyecto_id),
+            )
+            if cursor.fetchone():
+                return
+            cursor.execute(
                 f"INSERT INTO empleado_proyecto (empleado_id, proyecto_id) VALUES ({p}, {p})",
                 (empleado_id, proyecto_id),
             )
             conexion.commit()
-        except Exception:
+        except Exception as exc:
             if conexion:
                 conexion.rollback()
-            raise RuntimeError("No se pudo asignar el empleado al proyecto (puede que ya esté asignado).")
+            raise RuntimeError("No se pudo asignar el empleado al proyecto.") from exc
         finally:
             if cursor:
                 cursor.close()
@@ -146,6 +230,8 @@ class EmpleadoDAO:
                 (empleado_id, proyecto_id),
             )
             return cursor.fetchone() is not None
+        except Exception as exc:
+            raise RuntimeError("Error al verificar asignación de proyecto.") from exc
         finally:
             if cursor:
                 cursor.close()
