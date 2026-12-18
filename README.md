@@ -186,17 +186,19 @@ El esquema relacional consta de **6 tablas** con integridad referencial activada
    │  aprobado   │             │  rechazado  │                 │
    │ (inmutable  │             │  (motivo    │─────────────────┘
    │ p/empleado) │             │ obligatorio)│  Empleado corrige y
-   └─────────────┘             └─────────────┘  reenvía (limpia motivo,
-                                                revisado_por y fecha)
+   └─────────────┘             └─────────────┘  reenvía (conserva la
+                                                última decisión)
 ```
 
 ### Invariantes principales garantizadas
 
+* **Registro aprobado inmutable:** un registro aprobado no se corrige ni se elimina, ni por el empleado ni por el administrador; conserva su decisión, responsable y fecha.
+* **Reenvío conserva la última decisión:** al corregir y reenviar un rechazado, el registro vuelve a `pendiente` pero mantiene motivo, `revisado_por` y `fecha_revision` hasta una nueva revisión.
 * **Proyecto cerrado = solo lectura:** al cerrar un proyecto (`estado = 'cerrado'`), quedan bloqueadas nuevas cargas, correcciones, revisiones y eliminaciones de registros asociados.
 * **Condición de cierre:** solo un `admin` puede cerrar un proyecto y **únicamente si no existen registros en estado `'pendiente'`**. La `fecha_cierre` tampoco puede ser anterior al último registro cargado.
 * **Resumen confiable:** `calcular_resumen_horas()` suma exclusivamente registros con estado `'aprobado'`, agrupando por empleado (`0.0` si no hay aprobaciones).
 * **Coherencia bidireccional de fechas:** no se aceptan registros previos a `fecha_inicio` ni posteriores a `fecha_cierre`, y tampoco se permite editar las fechas del proyecto si dejarían registros históricos fuera de rango.
-* **Propiedad y control de acceso:** un empleado solo puede consultar su perfil, ver sus proyectos asignados y gestionar sus propios registros (`pendiente` o `rechazado`). No puede aprobar, rechazar ni modificar registros ajenos.
+* **Propiedad y control de acceso:** un empleado solo puede consultar su perfil, ver sus proyectos asignados y gestionar sus propios registros (`pendiente` o `rechazado`). No puede aprobar, rechazar ni modificar registros ajenos. Ni siquiera el administrador corrige registros de otro empleado: la corrección y el reenvío son exclusivos del propietario.
 * **Protección del último administrador y atomicidad lógica:** no es posible degradar ni eliminar la última cuenta `admin` ni eliminarse a sí mismo en sesión. Al crear un empleado con su usuario, las credenciales se validan antes de insertar y, si falla la creación de `usuario`, se revierte el alta de `empleado`.
 * **Higiene numérica estricta:** `salario` y `horas` rechazan `True`/`False` (subclases de `int` en Python), `float('nan')`, `float('inf')` y `float('-inf')`; `gerente_id` solo acepta enteros positivos o `None`.
 

@@ -111,9 +111,9 @@ def test_rechazo_exige_motivo_y_correccion_deja_pendiente(entorno):
     reg_reenviado = next(r for r in s.listar_mis_registros(ana) if r.id_registro == rid)
     assert reg_reenviado.estado == "pendiente"
     assert reg_reenviado.horas == 5.5
-    assert reg_reenviado.motivo_rechazo is None
-    assert reg_reenviado.revisado_por is None
-    assert reg_reenviado.fecha_revision is None
+    assert reg_reenviado.motivo_rechazo == "Corregir cantidad de horas"
+    assert reg_reenviado.revisado_por == "admin"
+    assert reg_reenviado.fecha_revision is not None
 
 
 def test_registro_aprobado_no_se_modifica_ni_elimina_por_empleado(entorno):

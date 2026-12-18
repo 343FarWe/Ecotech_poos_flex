@@ -178,10 +178,8 @@ class RegistroTiempo:
         if descripcion is not None:
             self.descripcion = descripcion
 
+        # Se conserva la última decisión (motivo, responsable y fecha) hasta una nueva revisión.
         self._estado = "pendiente"
-        self.motivo_rechazo = None
-        self.revisado_por = None
-        self.fecha_revision = None
 
     def __str__(self):
         base = f"[{self.estado.upper()}] {self.fecha} - {self.horas}h ({self.descripcion})"

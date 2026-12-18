@@ -506,8 +506,8 @@ class EcoTechService:
         registro = self.reg_dao.obtener_por_id(id_registro)
         if not registro:
             raise ValueError("Registro de tiempo no encontrado.")
-        if not usuario_actual.puede_acceder_empleado(registro.empleado_id):
-            raise PermissionError("No puedes modificar registros de otro empleado.")
+        if usuario_actual.empleado_id != registro.empleado_id:
+            raise PermissionError("Solo el propietario del registro puede corregirlo y reenviarlo.")
 
         fecha = self._parsear_fecha(fecha_str, "fecha del registro") if fecha_str else None
         desc_ok = (
@@ -527,8 +527,8 @@ class EcoTechService:
             raise PermissionError("No puedes eliminar registros de otro empleado.")
         if registro.proyecto.esta_cerrado:
             raise ValueError("No se puede eliminar un registro de un proyecto cerrado.")
-        if not usuario_actual.es_admin() and registro.estado == "aprobado":
-            raise PermissionError("Un empleado no puede eliminar registros ya aprobados.")
+        if registro.estado == "aprobado":
+            raise PermissionError("Un registro aprobado conserva su decisión y no puede eliminarse.")
         return self.reg_dao.eliminar(id_registro)
 
     # --- REVISIÓN Y CIERRE DE PROYECTOS (Admin - Unidad 4) ---
