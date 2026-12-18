@@ -38,6 +38,8 @@ class UsuarioDAO:
                 conexion.close()
 
     def obtener_por_username(self, username: str) -> Usuario | None:
+        if not isinstance(username, str):
+            return None
         conexion = None
         cursor = None
         p = obtener_placeholder()
@@ -110,6 +112,29 @@ class UsuarioDAO:
             if conexion:
                 conexion.rollback()
             raise RuntimeError("No se pudo actualizar el rol del usuario.") from exc
+        finally:
+            if cursor:
+                cursor.close()
+            if conexion:
+                conexion.close()
+
+    def desactivar(self, usuario_id: int) -> bool:
+        conexion = None
+        cursor = None
+        p = obtener_placeholder()
+        try:
+            conexion = abrir_conexion()
+            cursor = conexion.cursor()
+            cursor.execute(
+                f"UPDATE usuario SET activo = 0 WHERE id = {p}",
+                (usuario_id,),
+            )
+            conexion.commit()
+            return cursor.rowcount > 0
+        except Exception as exc:
+            if conexion:
+                conexion.rollback()
+            raise RuntimeError("No se pudo desactivar el usuario.") from exc
         finally:
             if cursor:
                 cursor.close()

@@ -8,6 +8,7 @@ class Usuario:
     MIN_USERNAME = 3
     MAX_USERNAME = 50
     MIN_PASSWORD = 6
+    MAX_PASSWORD = 128
     ROLES_VALIDOS = ("admin", "empleado")
     ITERACIONES_HASH = 100_000
 
@@ -30,23 +31,35 @@ class Usuario:
     # --- Validaciones y propiedades ---
 
     @staticmethod
+    def _sin_caracteres_control(texto: str, campo: str) -> None:
+        if any(ord(c) < 32 or ord(c) == 127 for c in texto):
+            raise ValueError(f"El {campo} no puede contener caracteres de control.")
+
+    @staticmethod
     def validar_username(username):
         if not isinstance(username, str):
             raise ValueError("El nombre de usuario debe ser texto.")
         username = username.strip().lower()
+        Usuario._sin_caracteres_control(username, "nombre de usuario")
         if not (Usuario.MIN_USERNAME <= len(username) <= Usuario.MAX_USERNAME):
             raise ValueError(
                 f"El usuario debe tener entre {Usuario.MIN_USERNAME} y {Usuario.MAX_USERNAME} caracteres."
             )
-        if " " in username:
+        if any(c.isspace() for c in username):
             raise ValueError("El nombre de usuario no puede contener espacios.")
         return username
 
     @staticmethod
     def validar_password_plano(password_plano):
-        if not isinstance(password_plano, str) or len(password_plano) < Usuario.MIN_PASSWORD:
+        if not isinstance(password_plano, str):
+            raise ValueError("La contraseña debe ser texto.")
+        if len(password_plano) < Usuario.MIN_PASSWORD:
             raise ValueError(
                 f"La contraseña debe tener al menos {Usuario.MIN_PASSWORD} caracteres."
+            )
+        if len(password_plano) > Usuario.MAX_PASSWORD:
+            raise ValueError(
+                f"La contraseña no puede superar los {Usuario.MAX_PASSWORD} caracteres."
             )
         return password_plano
 
@@ -111,19 +124,30 @@ class Usuario:
 
     def verificar_password(self, password_plano):
         """Verifica la contraseña ingresada contra el hash almacenado en tiempo constante."""
-        if not self.activo or not isinstance(password_plano, str):
+        if (
+            not self.activo
+            or not isinstance(password_plano, str)
+            or not password_plano
+            or len(password_plano) > self.MAX_PASSWORD
+        ):
             return False
         if "$" not in self._password_hash:
             return False
 
         salt, hash_guardado = self._password_hash.split("$", 1)
-        derivado = hashlib.pbkdf2_hmac(
-            "sha256",
-            password_plano.encode("utf-8"),
-            salt.encode("utf-8"),
-            self.ITERACIONES_HASH,
-        )
-        return hmac.compare_digest(derivado.hex(), hash_guardado)
+        if not salt or not hash_guardado:
+            return False
+
+        try:
+            derivado = hashlib.pbkdf2_hmac(
+                "sha256",
+                password_plano.encode("utf-8"),
+                salt.encode("utf-8"),
+                self.ITERACIONES_HASH,
+            )
+            return hmac.compare_digest(derivado.hex(), hash_guardado)
+        except (ValueError, TypeError):
+            return False
 
     # --- Autorización ---
 

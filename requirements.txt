@@ -1,4 +1,4 @@
-python-dotenv==1.2.4
-PyMySQL==1.2.4
-requests
-pytest
+python-dotenv>=1.0.0
+PyMySQL>=1.1.0
+requests>=2.31.0
+pytest>=8.0.0

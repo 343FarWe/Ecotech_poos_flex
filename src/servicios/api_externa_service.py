@@ -6,6 +6,7 @@ import requests
 
 class ApiExternaService:
     TIMEOUT = (3, 5)
+    MAX_CIUDAD = 100
     URL_OPEN_METEO = "https://api.open-meteo.com/v1/forecast"
     URL_BOOSTR = "https://api.boostr.cl/economy/indicators.json"
     URL_MINDICADOR = "https://mindicador.cl/api"
@@ -99,12 +100,19 @@ class ApiExternaService:
         cls._validar_http(resp)
         datos = resp.json()
         actual = datos["current_condition"][0]
+        temp = float(actual["temp_C"])
+        humedad = float(actual["humidity"])
+        if not cls._es_numero_finito(temp) or not (-90 <= temp <= 60):
+            raise ValueError("Temperatura de respaldo fuera de rango.")
+        if not cls._es_numero_finito(humedad) or not (0 <= humedad <= 100):
+            raise ValueError("Humedad de respaldo fuera de rango.")
+
         return {
             "ok": True,
             "ciudad": ciudad.strip(),
-            "temperatura_c": float(actual["temp_C"]),
-            "humedad": float(actual["humidity"]),
-            "estado": actual["weatherDesc"][0]["value"],
+            "temperatura_c": temp,
+            "humedad": humedad,
+            "estado": str(actual["weatherDesc"][0]["value"]),
             "fuente": "wttr.in (respaldo)",
         }
 
@@ -112,23 +120,34 @@ class ApiExternaService:
     def consultar_clima(cls, ciudad: str, latitud: float | None = None, longitud: float | None = None) -> dict:
         if not isinstance(ciudad, str) or not ciudad.strip():
             raise ValueError("Debe ingresar una ciudad válida.")
+        ciudad_limpia = ciudad.strip()
+        if any(ord(c) < 32 or ord(c) == 127 for c in ciudad_limpia):
+            raise ValueError("El nombre de la ciudad contiene caracteres no permitidos.")
+        if len(ciudad_limpia) > cls.MAX_CIUDAD:
+            raise ValueError(f"El nombre de la ciudad no puede superar los {cls.MAX_CIUDAD} caracteres.")
 
         coords = None
+        if (latitud is None) != (longitud is None):
+            raise ValueError("Debe indicar tanto latitud como longitud, o dejar ambas vacías.")
         if latitud is not None and longitud is not None:
+            if not cls._es_numero_finito(latitud) or not (-90 <= latitud <= 90):
+                raise ValueError("La latitud debe ser un número entre -90 y 90.")
+            if not cls._es_numero_finito(longitud) or not (-180 <= longitud <= 180):
+                raise ValueError("La longitud debe ser un número entre -180 y 180.")
             coords = (float(latitud), float(longitud))
         else:
-            coords = cls.CIUDADES_CHILE.get(cls._normalizar_ciudad(ciudad))
+            coords = cls.CIUDADES_CHILE.get(cls._normalizar_ciudad(ciudad_limpia))
 
         errores = []
         if coords is not None:
             try:
-                return cls._clima_open_meteo(ciudad, coords[0], coords[1])
-            except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+                return cls._clima_open_meteo(ciudad_limpia, coords[0], coords[1])
+            except (requests.RequestException, ValueError, KeyError, TypeError, IndexError) as exc:
                 errores.append(f"Open-Meteo: {exc}")
 
         try:
-            return cls._clima_wttr(ciudad)
-        except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+            return cls._clima_wttr(ciudad_limpia)
+        except (requests.RequestException, ValueError, KeyError, TypeError, IndexError) as exc:
             errores.append(f"wttr.in: {exc}")
 
         return {
@@ -190,7 +209,7 @@ class ApiExternaService:
         ):
             try:
                 return fn()
-            except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+            except (requests.RequestException, ValueError, KeyError, TypeError, IndexError) as exc:
                 errores.append(f"{nombre}: {exc}")
 
         return {

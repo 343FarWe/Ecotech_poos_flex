@@ -67,6 +67,8 @@ class RegistroTiempoDAO:
             descripcion=f["proyecto_descripcion"] or "",
             fecha_inicio=_a_date(f["proyecto_fecha_inicio"]),
             estado=f["proyecto_estado"],
+            ubicacion=f["proyecto_ubicacion"],
+            pais=f["proyecto_pais"],
             fecha_cierre=_a_date(f["proyecto_fecha_cierre"]),
         )
         return RegistroTiempo(
@@ -91,6 +93,8 @@ class RegistroTiempoDAO:
                    p.descripcion AS proyecto_descripcion,
                    p.fecha_inicio AS proyecto_fecha_inicio,
                    p.estado AS proyecto_estado,
+                   p.ubicacion AS proyecto_ubicacion,
+                   p.pais AS proyecto_pais,
                    p.fecha_cierre AS proyecto_fecha_cierre
             FROM registro_tiempo r
             INNER JOIN empleado e ON e.id = r.empleado_id

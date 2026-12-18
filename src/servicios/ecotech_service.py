@@ -1,5 +1,6 @@
 # src/servicios/ecotech_service.py
-from datetime import date
+from datetime import date, datetime
+import re
 from dominio.departamento import Departamento
 from dominio.empleado import Empleado
 from dominio.proyecto import Proyecto
@@ -13,6 +14,15 @@ from persistencia.usuario_dao import UsuarioDAO
 
 
 class EcoTechService:
+    MAX_DESCRIPCION_PROYECTO = Proyecto.MAX_DESCRIPCION      # 1000
+    MAX_DESCRIPCION_REGISTRO = RegistroTiempo.MAX_DESCRIPCION  # 255
+    MAX_MOTIVO = RegistroTiempo.MAX_MOTIVO                   # 255
+    MAX_DIRECCION = Empleado.MAX_DIRECCION                   # 150
+    MAX_TELEFONO = Empleado.MAX_TELEFONO                     # 30
+    MAX_COMPETENCIA = Empleado.MAX_COMPETENCIA               # 120
+    MAX_UBICACION = Proyecto.MAX_UBICACION                   # 100
+    MAX_PAIS = Proyecto.MAX_PAIS                             # 80
+    PATRON_FECHA = re.compile(r"^\d{4}-\d{2}-\d{2}$")
     def __init__(self):
         self.depto_dao = DepartamentoDAO()
         self.emp_dao = EmpleadoDAO()
@@ -23,31 +33,70 @@ class EcoTechService:
     # --- Auxiliares internos ---
 
     def _exigir_admin(self, usuario: Usuario):
-        if not usuario.es_admin():
+        if not isinstance(usuario, Usuario) or not usuario.es_admin():
             raise PermissionError("Acceso denegado: esta operación requiere rol de administrador.")
 
     @staticmethod
-    def _parsear_fecha(fecha_str: str, campo: str = "fecha") -> date:
+    def _validar_id_positivo(valor, campo: str = "ID") -> int:
+        if isinstance(valor, bool) or not isinstance(valor, int) or valor < 1:
+            raise ValueError(f"El {campo} debe ser un número entero positivo.")
+        return valor
+
+    @staticmethod
+    def _validar_texto_opcional(valor: str | None, max_len: int, campo: str) -> str | None:
+        if valor is None:
+            return None
+        if not isinstance(valor, str):
+            raise ValueError(f"El campo '{campo}' debe ser texto.")
+        limpio = valor.strip()
+        if any(ord(c) < 32 or ord(c) == 127 for c in limpio):
+            raise ValueError(f"El campo '{campo}' contiene caracteres no permitidos.")
+        if len(limpio) > max_len:
+            raise ValueError(f"El campo '{campo}' no puede superar los {max_len} caracteres.")
+        return limpio
+
+    @classmethod
+    def _parsear_fecha(cls, fecha_str: str | date, campo: str = "fecha") -> date:
+        if isinstance(fecha_str, bool):
+            raise ValueError(f"Debe ingresar una {campo} válida en formato AAAA-MM-DD.")
+        if isinstance(fecha_str, datetime):
+            return fecha_str.date()
         if isinstance(fecha_str, date):
             return fecha_str
         if not isinstance(fecha_str, str) or not fecha_str.strip():
             raise ValueError(f"Debe ingresar una {campo} válida en formato AAAA-MM-DD.")
+        limpio = fecha_str.strip()
+        if not cls.PATRON_FECHA.fullmatch(limpio):
+            raise ValueError(f"La {campo} debe tener formato AAAA-MM-DD (ejemplo: 2026-12-18).")
         try:
-            return date.fromisoformat(fecha_str.strip())
+            return date.fromisoformat(limpio)
         except ValueError as exc:
             raise ValueError(f"La {campo} debe tener formato AAAA-MM-DD (ejemplo: 2026-12-18).") from exc
-
+        
     # --- CRUD DEPARTAMENTOS (Admin) ---
 
-    def crear_departamento(self, usuario_actual: Usuario, nombre: str, codigo: str) -> int:
+    def crear_departamento(
+        self,
+        usuario_actual: Usuario,
+        nombre: str,
+        codigo: str,
+        gerente_id: int | None = None,
+    ) -> int:
         self._exigir_admin(usuario_actual)
-        depto = Departamento(nombre=nombre, codigo=codigo)
+        nombre_ok = self._validar_texto_opcional(nombre, Departamento.MAX_NOMBRE, "nombre") or ""
+        codigo_ok = self._validar_texto_opcional(codigo, Departamento.MAX_CODIGO, "código") or ""
+        if gerente_id is not None:
+            gerente_id = self._validar_id_positivo(gerente_id, "ID de gerente")
+            if not self.emp_dao.obtener_por_id(gerente_id):
+                raise ValueError(f"No existe el empleado gerente con ID {gerente_id}.")
+        depto = Departamento(nombre=nombre_ok, codigo=codigo_ok, gerente_id=gerente_id)
         return self.depto_dao.crear(depto)
 
     def listar_departamentos(self) -> list[Departamento]:
         return self.depto_dao.listar_todos()
 
     def obtener_departamento(self, departamento_id: int) -> Departamento:
+        departamento_id = self._validar_id_positivo(departamento_id, "ID de departamento")
         depto = self.depto_dao.obtener_por_id(departamento_id)
         if not depto:
             raise ValueError(f"No existe el departamento con ID {departamento_id}.")
@@ -59,13 +108,22 @@ class EcoTechService:
         departamento_id: int,
         nombre: str | None = None,
         codigo: str | None = None,
+        gerente_id: int | None = None,
+        quitar_gerente: bool = False,
     ) -> bool:
         self._exigir_admin(usuario_actual)
         depto = self.obtener_departamento(departamento_id)
         if nombre is not None and nombre.strip():
-            depto.nombre = nombre
+            depto.nombre = self._validar_texto_opcional(nombre, Departamento.MAX_NOMBRE, "nombre")
         if codigo is not None and codigo.strip():
-            depto.codigo = codigo
+            depto.codigo = self._validar_texto_opcional(codigo, Departamento.MAX_CODIGO, "código")
+        if quitar_gerente:
+            depto.gerente_id = None
+        elif gerente_id is not None:
+            gerente_id = self._validar_id_positivo(gerente_id, "ID de gerente")
+            if not self.emp_dao.obtener_por_id(gerente_id):
+                raise ValueError(f"No existe el empleado gerente con ID {gerente_id}.")
+            depto.gerente_id = gerente_id
         return self.depto_dao.actualizar(depto)
 
     def eliminar_departamento(self, usuario_actual: Usuario, departamento_id: int) -> bool:
@@ -98,21 +156,24 @@ class EcoTechService:
         if self.usr_dao.obtener_por_username(username_limpio) is not None:
             raise ValueError(f"El nombre de usuario '{username_limpio}' ya está en uso.")
 
-        depto = self.obtener_departamento(departamento_id) if departamento_id else None
+        depto = self.obtener_departamento(departamento_id) if departamento_id is not None else None
         fecha_contrato = (
             self._parsear_fecha(fecha_contrato_str, "fecha de contrato")
             if fecha_contrato_str
             else None
         )
+        direccion_ok = self._validar_texto_opcional(direccion, self.MAX_DIRECCION, "dirección") or None
+        telefono_ok = self._validar_texto_opcional(telefono, self.MAX_TELEFONO, "teléfono") or None
+        competencia_ok = self._validar_texto_opcional(competencia, self.MAX_COMPETENCIA, "competencia") or None
 
         nuevo_emp = Empleado(
-            nombre=nombre,
-            correo=correo,
-            direccion=direccion,
-            telefono=telefono,
+            nombre=self._validar_texto_opcional(nombre, Empleado.MAX_NOMBRE, "nombre") or "",
+            correo=self._validar_texto_opcional(correo, Empleado.MAX_CORREO, "correo") or "",
+            direccion=direccion_ok,
+            telefono=telefono_ok,
             fecha_contrato=fecha_contrato,
             salario=salario,
-            competencia=competencia,
+            competencia=competencia_ok,
             departamento=depto,
             rol=rol,
         )
@@ -141,6 +202,7 @@ class EcoTechService:
         return self.emp_dao.listar_todos()
 
     def obtener_empleado(self, usuario_actual: Usuario, empleado_id: int) -> Empleado:
+        empleado_id = self._validar_id_positivo(empleado_id, "ID de empleado")
         if not usuario_actual.puede_acceder_empleado(empleado_id):
             raise PermissionError("No tienes permiso para consultar datos de otro empleado.")
         emp = self.emp_dao.obtener_por_id(empleado_id)
@@ -164,40 +226,51 @@ class EcoTechService:
         rol: str | None = None,
     ) -> bool:
         self._exigir_admin(usuario_actual)
+        empleado_id = self._validar_id_positivo(empleado_id, "ID de empleado")
         emp = self.emp_dao.obtener_por_id(empleado_id)
         if not emp:
             raise ValueError(f"No existe el empleado con ID {empleado_id}.")
 
         if nombre is not None and nombre.strip():
-            emp.nombre = nombre
+            emp.nombre = self._validar_texto_opcional(nombre, Empleado.MAX_NOMBRE, "nombre")
         if correo is not None and correo.strip():
-            emp.correo = correo
+            emp.correo = self._validar_texto_opcional(correo, Empleado.MAX_CORREO, "correo")
         if direccion is not None:
-            emp.direccion = direccion.strip() or None
+            emp.direccion = self._validar_texto_opcional(direccion, self.MAX_DIRECCION, "dirección") or None
         if telefono is not None:
-            emp.telefono = telefono.strip() or None
+            emp.telefono = self._validar_texto_opcional(telefono, self.MAX_TELEFONO, "teléfono") or None
         if fecha_contrato_str is not None and fecha_contrato_str.strip():
             emp.fecha_contrato = self._parsear_fecha(fecha_contrato_str, "fecha de contrato")
         if salario is not None:
             emp.salario = salario
         if competencia is not None:
-            emp.competencia = competencia.strip() or None
+            emp.competencia = self._validar_texto_opcional(competencia, self.MAX_COMPETENCIA, "competencia") or None
         if quitar_departamento:
             emp.departamento = None
         elif departamento_id is not None:
             emp.departamento = self.obtener_departamento(departamento_id)
+
+        usuarios_asociados = []
+        nuevo_rol = None
         if rol is not None and rol.strip():
             nuevo_rol = rol.strip().lower()
             emp.rol = nuevo_rol
-            for u in self.usr_dao.listar_todos():
-                if u.empleado_id == emp.id:
-                    self._validar_no_ultimo_admin(u, nuevo_rol)
-                    self.usr_dao.actualizar_rol(u.id, nuevo_rol)
+            usuarios_asociados = [
+                u for u in self.usr_dao.listar_todos() if u.empleado_id == emp.id
+            ]
+            for u in usuarios_asociados:
+                self._validar_no_ultimo_admin(u, nuevo_rol)
 
-        return self.emp_dao.actualizar(emp)
+        # Persistir empleado primero para evitar desincronizar usuario si falla correo duplicado
+        actualizado = self.emp_dao.actualizar(emp)
+        if actualizado and nuevo_rol is not None:
+            for u in usuarios_asociados:
+                self.usr_dao.actualizar_rol(u.id, nuevo_rol)
+        return actualizado
 
     def eliminar_empleado(self, usuario_actual: Usuario, empleado_id: int) -> bool:
         self._exigir_admin(usuario_actual)
+        empleado_id = self._validar_id_positivo(empleado_id, "ID de empleado")
         if usuario_actual.empleado_id == empleado_id:
             raise ValueError("No puedes eliminar tu propia ficha de empleado mientras tienes la sesión activa.")
         if not self.emp_dao.obtener_por_id(empleado_id):
@@ -229,6 +302,9 @@ class EcoTechService:
 
     def cambiar_rol_usuario(self, usuario_actual: Usuario, usuario_id: int, nuevo_rol: str) -> bool:
         self._exigir_admin(usuario_actual)
+        usuario_id = self._validar_id_positivo(usuario_id, "ID de usuario")
+        if not isinstance(nuevo_rol, str):
+            raise ValueError("El rol debe ser texto.")
         rol_limpio = nuevo_rol.strip().lower()
         if rol_limpio not in Usuario.ROLES_VALIDOS:
             raise ValueError(f"Rol inválido. Permitidos: {', '.join(Usuario.ROLES_VALIDOS)}.")
@@ -249,11 +325,13 @@ class EcoTechService:
 
     def eliminar_usuario(self, usuario_actual: Usuario, usuario_id: int) -> bool:
         self._exigir_admin(usuario_actual)
+        usuario_id = self._validar_id_positivo(usuario_id, "ID de usuario")
         if usuario_actual.id == usuario_id:
             raise ValueError("No puedes eliminar tu propio usuario en sesión.")
         objetivo = next((u for u in self.usr_dao.listar_todos() if u.id == usuario_id), None)
         if not objetivo:
             raise ValueError(f"No existe el usuario con ID {usuario_id}.")
+        self._validar_no_ultimo_admin(objetivo, "inactivo")
         return self.usr_dao.eliminar(usuario_id)
 
     # --- CRUD PROYECTOS Y ASIGNACIONES (Admin) ---
@@ -274,11 +352,11 @@ class EcoTechService:
             else date.today()
         )
         proy = Proyecto(
-            nombre=nombre,
-            descripcion=descripcion,
+            nombre=self._validar_texto_opcional(nombre, Proyecto.MAX_NOMBRE, "nombre") or "",
+            descripcion=self._validar_texto_opcional(descripcion, self.MAX_DESCRIPCION_PROYECTO, "descripción") or "",
             fecha_inicio=fecha_inicio,
-            ubicacion=ubicacion,
-            pais=pais,
+            ubicacion=self._validar_texto_opcional(ubicacion, self.MAX_UBICACION, "ubicación") or "",
+            pais=self._validar_texto_opcional(pais, self.MAX_PAIS, "país") or "",
         )
         return self.proy_dao.crear(proy)
 
@@ -290,6 +368,7 @@ class EcoTechService:
         return self.proy_dao.listar_por_empleado(usuario_actual.empleado_id)
 
     def obtener_proyecto(self, proyecto_id: int) -> Proyecto:
+        proyecto_id = self._validar_id_positivo(proyecto_id, "ID de proyecto")
         proy = self.proy_dao.obtener_por_id(proyecto_id)
         if not proy:
             raise ValueError(f"No existe el proyecto con ID {proyecto_id}.")
@@ -310,13 +389,13 @@ class EcoTechService:
         proyecto = self.obtener_proyecto(proyecto_id)
 
         if nombre is not None and nombre.strip():
-            proyecto.nombre = nombre
+            proyecto.nombre = self._validar_texto_opcional(nombre, Proyecto.MAX_NOMBRE, "nombre")
         if descripcion is not None:
-            proyecto.descripcion = descripcion.strip()
+            proyecto.descripcion = self._validar_texto_opcional(descripcion, self.MAX_DESCRIPCION_PROYECTO, "descripción") or ""
         if ubicacion is not None:
-            proyecto.ubicacion = ubicacion.strip() or None
+            proyecto.ubicacion = self._validar_texto_opcional(ubicacion, self.MAX_UBICACION, "ubicación") or None
         if pais is not None:
-            proyecto.pais = pais.strip() or None
+            proyecto.pais = self._validar_texto_opcional(pais, self.MAX_PAIS, "país") or None
 
         nueva_inicio = (
             self._parsear_fecha(fecha_inicio_str, "fecha de inicio")
@@ -356,12 +435,17 @@ class EcoTechService:
         self.obtener_proyecto(proyecto_id)
         return self.proy_dao.eliminar(proyecto_id)
 
-    def asignar_empleado_proyecto(self, usuario_actual: Usuario, empleado_id: int, proyecto_id: int):
+    def asignar_empleado_proyecto(self, usuario_actual: Usuario, empleado_id: int, proyecto_id: int) -> bool:
         self._exigir_admin(usuario_actual)
+        empleado_id = self._validar_id_positivo(empleado_id, "ID de empleado")
+        proyecto_id = self._validar_id_positivo(proyecto_id, "ID de proyecto")
         if not self.emp_dao.obtener_por_id(empleado_id):
             raise ValueError(f"No existe el empleado con ID {empleado_id}.")
         self.obtener_proyecto(proyecto_id)
+        if self.emp_dao.esta_asignado_a_proyecto(empleado_id, proyecto_id):
+            return False
         self.emp_dao.asignar_a_proyecto(empleado_id, proyecto_id)
+        return True
 
     # --- CRUD REGISTROS DE TIEMPO (Empleado y Admin) ---
 
@@ -376,6 +460,7 @@ class EcoTechService:
         emp_id = usuario_actual.empleado_id
         if not emp_id:
             raise ValueError("Tu usuario no tiene un empleado asociado.")
+        proyecto_id = self._validar_id_positivo(proyecto_id, "ID de proyecto")
 
         if not self.emp_dao.esta_asignado_a_proyecto(emp_id, proyecto_id):
             raise PermissionError("No estás asignado a este proyecto.")
@@ -384,12 +469,13 @@ class EcoTechService:
         proyecto.validar_abierto()
 
         fecha = self._parsear_fecha(fecha_str, "fecha del registro")
+        desc_ok = self._validar_texto_opcional(descripcion, self.MAX_DESCRIPCION_REGISTRO, "descripción") or ""
         registro = RegistroTiempo(
             proyecto=proyecto,
             empleado_id=emp_id,
             fecha=fecha,
             horas=horas,
-            descripcion=descripcion,
+            descripcion=desc_ok,
             estado="pendiente",
         )
         return self.reg_dao.crear(registro)
@@ -416,17 +502,24 @@ class EcoTechService:
         fecha_str: str | None = None,
         descripcion: str | None = None,
     ):
+        id_registro = self._validar_id_positivo(id_registro, "ID de registro")
         registro = self.reg_dao.obtener_por_id(id_registro)
         if not registro:
             raise ValueError("Registro de tiempo no encontrado.")
-        if not usuario_actual.puede_acceder_empleado(registro.empleado_id):
-            raise PermissionError("No puedes modificar registros de otro empleado.")
+        if usuario_actual.empleado_id != registro.empleado_id:
+            raise PermissionError("Solo el propietario del registro puede corregirlo y reenviarlo.")
 
         fecha = self._parsear_fecha(fecha_str, "fecha del registro") if fecha_str else None
-        registro.corregir_y_reenviar(horas=horas, fecha=fecha, descripcion=descripcion)
+        desc_ok = (
+            self._validar_texto_opcional(descripcion, self.MAX_DESCRIPCION_REGISTRO, "descripción")
+            if descripcion is not None
+            else None
+        )
+        registro.corregir_y_reenviar(horas=horas, fecha=fecha, descripcion=desc_ok)
         self.reg_dao.actualizar(registro)
 
     def eliminar_registro(self, usuario_actual: Usuario, id_registro: int) -> bool:
+        id_registro = self._validar_id_positivo(id_registro, "ID de registro")
         registro = self.reg_dao.obtener_por_id(id_registro)
         if not registro:
             raise ValueError("Registro de tiempo no encontrado.")
@@ -434,8 +527,8 @@ class EcoTechService:
             raise PermissionError("No puedes eliminar registros de otro empleado.")
         if registro.proyecto.esta_cerrado:
             raise ValueError("No se puede eliminar un registro de un proyecto cerrado.")
-        if not usuario_actual.es_admin() and registro.estado == "aprobado":
-            raise PermissionError("Un empleado no puede eliminar registros ya aprobados.")
+        if registro.estado == "aprobado":
+            raise PermissionError("Un registro aprobado conserva su decisión y no puede eliminarse.")
         return self.reg_dao.eliminar(id_registro)
 
     # --- REVISIÓN Y CIERRE DE PROYECTOS (Admin - Unidad 4) ---
@@ -446,6 +539,7 @@ class EcoTechService:
 
     def aprobar_registro(self, usuario_actual: Usuario, id_registro: int):
         self._exigir_admin(usuario_actual)
+        id_registro = self._validar_id_positivo(id_registro, "ID de registro")
         registro = self.reg_dao.obtener_por_id(id_registro)
         if not registro:
             raise ValueError("Registro de tiempo no encontrado.")
@@ -454,10 +548,12 @@ class EcoTechService:
 
     def rechazar_registro(self, usuario_actual: Usuario, id_registro: int, motivo: str):
         self._exigir_admin(usuario_actual)
+        id_registro = self._validar_id_positivo(id_registro, "ID de registro")
+        motivo_ok = self._validar_texto_opcional(motivo, self.MAX_MOTIVO, "motivo de rechazo") or ""
         registro = self.reg_dao.obtener_por_id(id_registro)
         if not registro:
             raise ValueError("Registro de tiempo no encontrado.")
-        registro.rechazar(motivo=motivo, administrador_nombre=usuario_actual.username)
+        registro.rechazar(motivo=motivo_ok, administrador_nombre=usuario_actual.username)
         self.reg_dao.actualizar(registro)
 
     def cerrar_proyecto(
